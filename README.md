@@ -19,8 +19,11 @@ Key features:
 - **[Package development](docs/package-development.html)** — Add new tool packages to common-build with a simple script convention, supporting cross-platform downloads, version management, and post-install hooks.
 - **Self-update** — Keep common-build itself up to date with `cb --install cb`.
 - **[Automated testing](docs/testing.md)** — Cross-platform test suite with sandbox isolation, gated build verification, and nightly CI coverage for all project types.
+- **[Agentic engineering setup](docs/agentic-engineering.md)** — Install [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) user settings (rules, permissions, and hooks) for toolarium projects with `cb --install agentic-engineering`. Powered by [toolarium-agentic-engineering](https://github.com/toolarium/toolarium-agentic-engineering).
 
 > Works hand in hand with its sister project [**common-gradle-build**](https://github.com/toolarium/common-gradle-build). For Gradle-based projects, common-gradle-build provides the build framework while common-build manages the developer toolchain and project scaffolding.
+
+> Works with [**toolarium-agentic-engineering**](https://github.com/toolarium/toolarium-agentic-engineering) for agentic engineering — install Claude Code user settings (rules, permissions, and hooks) for all toolarium projects with `cb --install agentic-engineering`.
 
 
 ## Installing common-build
@@ -89,6 +92,7 @@ The following packages can be installed via `cb --install <package>`:
 
 | Package | Default Version | Description |
 |---|---|---|
+| [agentic-engineering](https://github.com/toolarium/toolarium-agentic-engineering) | 0.4.0 | Claude Code user settings (rules, permissions, and hooks) |
 | [ant](https://ant.apache.org/) | 1.10.15 | Apache Ant build tool |
 | [btrace](https://github.com/btraceio/btrace) | 2.2.6 | BTrace dynamic tracing tool |
 | [docker](https://www.docker.com/) | | Docker |

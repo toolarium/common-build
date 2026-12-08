@@ -97,12 +97,18 @@ It acts as a transparent wrapper for common build tools such as Gradle, Maven or
 <li><strong><a href="organization-config.html">Organization Config</a></strong> &mdash; Centralize tool versions, project templates, naming conventions and lifecycle hooks in a Git repository for consistent corporate-wide developer environments.</li>
 <li><strong><a href="package-development.html">Package development</a></strong> &mdash; Add new tool packages to common-build with a simple script convention, supporting cross-platform downloads, version management, and post-install hooks.</li>
 <li><strong><a href="testing.html">Automated testing</a></strong> &mdash; Cross-platform test suite with sandbox isolation, gated build verification, and nightly CI coverage for all project types.</li>
+<li><strong><a href="agentic-engineering.html">Agentic engineering setup</a></strong> &mdash; Install <a href="https://docs.anthropic.com/en/docs/claude-code/overview">Claude Code</a> user settings (rules, permissions, and hooks) for toolarium projects with <code>cb --install agentic-engineering</code>. Powered by <a href="https://github.com/toolarium/toolarium-agentic-engineering">toolarium-agentic-engineering</a>.</li>
 <li><strong>Self-update</strong> &mdash; Keep common-build itself up to date with <code>cb --install cb</code>.</li>
 </ul>
 
 <div class="sister-banner">
   <span class="icon">&#x1F91D;</span>
   <p>Works hand in hand with its sister project <strong><a href="https://github.com/toolarium/common-gradle-build">common-gradle-build</a></strong> &mdash; for Gradle-based projects, common-gradle-build provides the build framework while common-build manages the developer toolchain and project scaffolding.</p>
+</div>
+
+<div class="sister-banner">
+  <span class="icon">&#x1F916;</span>
+  <p>Works with <strong><a href="https://github.com/toolarium/toolarium-agentic-engineering">toolarium-agentic-engineering</a></strong> for agentic engineering &mdash; install <a href="https://docs.anthropic.com/en/docs/claude-code/overview">Claude Code</a> user settings (rules, permissions, and hooks) for toolarium projects with <code>cb --install agentic-engineering</code>. See <a href="agentic-engineering.html">agentic engineering documentation</a>.</p>
 </div>
 
 <h2>Installing common-build</h2>
@@ -170,6 +176,7 @@ Currently only Windows 10 is properly tested.</p>
 <tr><th>Package</th><th>Default Version</th><th>Description</th></tr>
 </thead>
 <tbody>
+<tr><td><a href="https://github.com/toolarium/toolarium-agentic-engineering">agentic-engineering</a></td><td>0.4.0</td><td>Claude Code user settings (rules, permissions, and hooks)</td></tr>
 <tr><td><a href="https://ant.apache.org/">ant</a></td><td>1.10.15</td><td>Apache Ant build tool</td></tr>
 <tr><td><a href="https://github.com/btraceio/btrace">btrace</a></td><td>2.2.6</td><td>BTrace dynamic tracing tool</td></tr>
 <tr><td><a href="https://www.docker.com/">docker</a></td><td></td><td>Docker</td></tr>
