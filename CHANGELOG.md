@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.10] - 2026-12-08
+### Added
+- `bin/packages/agentic-engineering/agentic-engineering.bat` / `agentic-engineering.sh`: new package descriptor for `toolarium-agentic-engineering` (default version `0.4.0`). Downloads the release archive from GitHub, then runs `bin/agentic-setup.bat` / `bin/agentic-setup.sh` to install or update Claude Code user settings (`~/.claude` / `%USERPROFILE%\.claude`).
+- `conf/tool-version-default.properties`: registered `agentic-engineering = 0.4.0` as the default managed tool version.
+
 ## [1.1.9] - 2026-10-11
 ### Fixed
 - `cb.bat`: reduced `cb --setenv` startup time by skipping unnecessary subprocess spawns.
