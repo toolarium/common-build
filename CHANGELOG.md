@@ -11,7 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bin/packages/agentic-engineering/agentic-engineering.bat` / `agentic-engineering.sh`: new package descriptor for `toolarium-agentic-engineering` (default version `0.5.0`). Downloads the release archive from GitHub, then runs `bin/agentic-setup.bat` / `bin/agentic-setup.sh` to install or update Claude Code user settings (`~/.claude` / `%USERPROFILE%\.claude`).
 - `conf/tool-version-default.properties`: registered `agentic-engineering = 0.5.0` as the default managed tool version.
 
+### Changed
+- `cb-install.bat`: updated bundled wget from 1.20.3 to 1.25.0.
+
 ### Fixed
+- `cb-install.bat`: wget download failed (HTTP 404) because eternallybored.org moved older versions to `old/`; the installer now falls back to the `old/` path.
 - `cb-container`: `--scan -a --force` and `--scan img1,img2 --force` showed `-` instead of the vulnerability counts.
 - `cb-container.bat`: `--scan -a --csv` wrote scan cache files without a timestamp in their name, so the cache was never reused.
 - `cb-container.bat`: comma-separated scans called the container runtime without `call`, which ended the script if the runtime is a batch file.

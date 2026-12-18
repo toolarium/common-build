@@ -29,7 +29,7 @@ setlocal EnableDelayedExpansion
 if .%CB_DEVTOOLS_NAME%==. set "CB_DEVTOOLS_NAME=devtools"
 if .%CB_DEVTOOLS_DRIVE%==.  set "CB_DEVTOOLS_DRIVE=c:"
 if .%CB_DEVTOOLS%==. set "CB_DEVTOOLS=%CB_DEVTOOLS_DRIVE%\%CB_DEVTOOLS_NAME%"
-if .%CB_WGET_VERSION%==. set "CB_WGET_VERSION=1.20.3"
+if .%CB_WGET_VERSION%==. set "CB_WGET_VERSION=1.25.0"
 if .%CB_WGET_DOWNLOAD_URL%==. set "CB_WGET_DOWNLOAD_URL=https://eternallybored.org/misc/wget/"
 if .%CB_UNZIP_DOWNLOAD_URL%==. set "CB_UNZIP_DOWNLOAD_URL=http://stahlworks.com/dev/"
 if not defined TEMP set "TEMP=%TMP%"
@@ -243,11 +243,15 @@ set CB_NUSHELL_DIR=
 set CB_NUSHELL_HELPER=
 set CB_NUSHELL_ENV=
 
-:: download wget -> https://eternallybored.org/misc/wget/1.20.3/64/wget.exe
+:: download wget -> https://eternallybored.org/misc/wget/1.25.0/64/wget.exe
+:: (older versions get moved to .../misc/wget/old/<version>/..., so fall back to that path)
 set CB_WGET_CMD=wget.exe
 if exist %CB_BIN%\%CB_WGET_CMD% goto DOWNLOAD_WGET_END
 set "CB_WGET_PACKAGE_URL=%CB_WGET_DOWNLOAD_URL%/%CB_WGET_VERSION%/%CB_PROCESSOR_ARCHITECTURE_NUMBER%/%CB_WGET_CMD%"
 if [%CB_INSTALLER_SILENT%] equ [false] echo %CB_LINEHEADER%Install %CB_BIN%\%CB_WGET_CMD%
+powershell -Command "iwr $start_time = Get-Date; [Net.ServicePointManager]::SecurityProtocol = \"tls12, tls11, tls\" ; Invoke-WebRequest -Uri '%CB_WGET_PACKAGE_URL%' -OutFile %CB_BIN%\%CB_WGET_CMD%;Write-Output 'Time taken: $((Get-Date).Subtract($start_time).Seconds) seconds' 2>nul | iex 2>nul" 2>nul
+if exist %CB_BIN%\%CB_WGET_CMD% goto DOWNLOAD_WGET_END
+set "CB_WGET_PACKAGE_URL=%CB_WGET_DOWNLOAD_URL%/old/%CB_WGET_VERSION%/%CB_PROCESSOR_ARCHITECTURE_NUMBER%/%CB_WGET_CMD%"
 powershell -Command "iwr $start_time = Get-Date; [Net.ServicePointManager]::SecurityProtocol = \"tls12, tls11, tls\" ; Invoke-WebRequest -Uri '%CB_WGET_PACKAGE_URL%' -OutFile %CB_BIN%\%CB_WGET_CMD%;Write-Output 'Time taken: $((Get-Date).Subtract($start_time).Seconds) seconds' 2>nul | iex 2>nul" 2>nul
 if exist %CB_BIN%\%CB_WGET_CMD% goto DOWNLOAD_WGET_END
 set "ERROR_INFO=Could not download %CB_WGET_CMD% from %CB_WGET_DOWNLOAD_URL%"
