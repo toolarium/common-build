@@ -826,6 +826,179 @@ test_scan_all_cache_image_newer
 test_scan_all_cache_force
 
 #########################################################################
+# release SBOM tests (mock docker + trivy, temporary release folder)
+#########################################################################
+
+# _sbomMockSetup <tmpdir> <repository> <tag> [imgCreated]
+# The mock trivy logs its arguments. An image scan reports CVE-I (LOW) and
+# CVE-B (HIGH), an SBOM scan CVE-S (CRITICAL) and the same CVE-B, so merged
+# there are 1 CRITICAL, 1 HIGH and 1 LOW. TRIVY_SBOM_FAIL / TRIVY_IMAGE_FAIL
+# let the scan fail.
+_sbomMockSetup() {
+	local tmpdir="$1" repo="$2" tag="$3" created="${4:-2026-01-01 08:00:00 +0000 UTC}"
+	mkdir -p "$tmpdir/bin"
+	cat > "$tmpdir/bin/docker" <<EOM
+#!/usr/bin/env bash
+[ "\$1" = "images" ] || exit 0
+fmt="\$3"
+fmt="\${fmt//\{\{.ID\}\}/sbomimg12345}"
+fmt="\${fmt//\{\{.Repository\}\}/$repo}"
+fmt="\${fmt//\{\{.Tag\}\}/$tag}"
+fmt="\${fmt//\{\{.CreatedAt\}\}/$created}"
+echo "\$fmt"
+EOM
+	cat > "$tmpdir/bin/trivy" <<'EOM'
+#!/usr/bin/env bash
+echo "$*" >> "$TRIVY_LOG"
+id=CVE-I sev=LOW
+if [ "$1" = "sbom" ]; then
+	[ -n "$TRIVY_SBOM_FAIL" ] && exit 1
+	id=CVE-S sev=CRITICAL
+else
+	[ -n "$TRIVY_IMAGE_FAIL" ] && exit 1
+fi
+printf '{"Results":[{\n"Target": "Java",\n"Vulnerabilities":[{\n"VulnerabilityID": "%s",\n"PkgName": "a",\n"InstalledVersion": "1",\n"Severity": "%s"\n},{\n"VulnerabilityID": "CVE-B",\n"PkgName": "b",\n"InstalledVersion": "2",\n"Severity": "HIGH"\n}]}]}\n' "$id" "$sev"
+EOM
+	cp "$tmpdir/bin/docker" "$tmpdir/bin/nerdctl"
+	chmod +x "$tmpdir/bin/"*
+}
+
+# _sbomCreate <tmpdir> <folder> <version>
+_sbomCreate() {
+	local dir="$1/releases/my/my-app/$2/sbom"
+	mkdir -p "$dir"
+	printf '{"metadata":{"component":{"name":"my-app","version":"%s","purl":"pkg:maven/com.my/my-app@%s?project_path=%%3A"}}}\n' "$3" "$3" > "$dir/my-app.cdx.json"
+}
+
+# _sbomRun <tmpdir> <parameters...>; the mode is taken from SBOM_MODE (empty: default)
+_sbomRun() {
+	local tmpdir="$1"
+	shift
+	CB_TEMP="$tmpdir" TRIVY_LOG="$tmpdir/trivy.log" CB_CONTAINER_RELEASE_PATH="$tmpdir/releases" \
+		CB_CONTAINER_SBOM_MODE="$SBOM_MODE" PATH="$tmpdir/bin:$PATH" "$CT" "$@" 2>/dev/null
+}
+
+# expected table rows: counts and tag
+SBOM_ROW_IMAGE=" 0  *1  *0  *1  *"
+SBOM_ROW_SBOM=" 1  *1  *0  *0  *"
+SBOM_ROW_MERGED=" 1  *1  *0  *1  *"
+
+# _sbomCase <message> <merge|sbom|image> <repository> <tag> <imgCreated> [<folder> <version> [<sbomTime>]]
+_sbomCase() {
+	local msg="$1" expected="$2" tmpdir
+	tmpdir=$(mktemp -d)
+	_sbomMockSetup "$tmpdir" "$3" "$4" "$5"
+	[ -n "$6" ] && _sbomCreate "$tmpdir" "$6" "$7"
+	[ -n "$8" ] && touch -t "$8" "$tmpdir/releases/my/my-app/$6/sbom/my-app.cdx.json"
+	output=$(_sbomRun "$tmpdir" --scan -a)
+	local scans="$expected"
+	[ "$expected" = "merge" ] && scans="sbom image"
+	assertEquals "$scans" "$(cut -d' ' -f1 "$tmpdir/trivy.log" | tr '\n' ' ' | sed 's/ $//')" "$msg"
+	if [ "$expected" = "merge" ]; then
+		assertContains "${SBOM_ROW_MERGED}$3:$4 \[img+sbom\]" "$output" "$msg: merged counts, marked"
+		assertContains "counted once" "$output" "$msg: note about the merge"
+	elif [ "$expected" = "sbom" ]; then
+		assertContains "${SBOM_ROW_SBOM}$3:$4 \[sbom\]" "$output" "$msg: counts of SBOM, marked"
+		assertContains "no OS packages" "$output" "$msg: note about the coverage"
+	else
+		assertContains "${SBOM_ROW_IMAGE}$3:$4" "$output" "$msg: counts of image"
+		assertNotContains "sbom\]" "$output" "$msg: not marked"
+	fi
+	rm -rf "$tmpdir"
+}
+
+test_scan_all_sbom_selection() {
+	echo "TEST: --scan -a merges the image scan with the corresponding release SBOM"
+	_sbomCase "release" merge my-app 1.0.0 "" 1.0.0 1.0.0
+	_sbomCase "release with registry" merge reg.example.com:5000/team/my-app 1.0.0 "" 1.0.0 1.0.0
+	_sbomCase "no release" image my-app 1.0.0 ""
+	_sbomCase "other version" image my-app 1.0.0 "" 1.0.1 1.0.1
+	_sbomCase "other image" image app 1.0.0 "" 1.0.0 1.0.0
+	_sbomCase "snapshot" merge my-app 1.0.1-SNAPSHOT "" snapshot 1.0.1-SNAPSHOT
+	_sbomCase "snapshot of other version" image my-app 1.0.1-SNAPSHOT "" snapshot 1.0.2-SNAPSHOT
+	_sbomCase "image newer than snapshot SBOM" image my-app 1.0.1-SNAPSHOT "" snapshot 1.0.1-SNAPSHOT 202501010000
+	SBOM_MODE=merge _sbomCase "mode merge" merge my-app 1.0.0 "" 1.0.0 1.0.0
+	SBOM_MODE=replace _sbomCase "mode replace" sbom my-app 1.0.0 "" 1.0.0 1.0.0
+	SBOM_MODE=off _sbomCase "mode off" image my-app 1.0.0 "" 1.0.0 1.0.0
+}
+
+test_scan_all_sbom_cache_and_fallback() {
+	echo "TEST: --scan -a with SBOM: cache, --force, fallback, csv, single scan, mode"
+	local tmpdir
+	tmpdir=$(mktemp -d)
+	_sbomMockSetup "$tmpdir" my-app 1.0.0
+	_sbomRun "$tmpdir" --scan -a >/dev/null
+	assertEquals "1" "$(grep -c . "$tmpdir/trivy.log")" "image scanned without release"
+
+	_sbomCreate "$tmpdir" 1.0.0 1.0.0
+	output=$(_sbomRun "$tmpdir" --scan -a)
+	assertContains "${SBOM_ROW_MERGED}my-app:1.0.0 \[img+sbom\]" "$output" "cached image scan is merged with a new SBOM"
+	assertEquals "2" "$(grep -c . "$tmpdir/trivy.log")" "only the SBOM is scanned, the image result is cached"
+	output=$(_sbomRun "$tmpdir" --scan -a)
+	assertContains "${SBOM_ROW_MERGED}my-app:1.0.0 \[img+sbom\]" "$output" "merged result if cached"
+	assertEquals "2" "$(grep -c . "$tmpdir/trivy.log")" "both results taken from cache"
+
+	output=$(_sbomRun "$tmpdir" --scan my-app:1.0.0)
+	assertContains "LOW: 1" "$output" "single scan still scans the image"
+
+	output=$(_sbomRun "$tmpdir" --scan -a --csv)
+	assertContains ";1;1;0;1;my-app:1.0.0$" "$output" "csv: merged counts, tag is not marked"
+
+	: > "$tmpdir/trivy.log"
+	output=$(_sbomRun "$tmpdir" --scan -a --force)
+	assertContains "${SBOM_ROW_MERGED}my-app:1.0.0 \[img+sbom\]" "$output" "--force shows the merged counts"
+	assertEquals "sbom image" "$(cut -d' ' -f1 "$tmpdir/trivy.log" | tr '\n' ' ' | sed 's/ $//')" "--force scans both"
+
+	output=$(TRIVY_SBOM_FAIL=1 _sbomRun "$tmpdir" --scan -a --force)
+	assertContains "${SBOM_ROW_IMAGE}my-app:1.0.0" "$output" "failed SBOM scan falls back to the image"
+	assertNotContains "sbom\]" "$output" "fallback is not marked"
+
+	output=$(TRIVY_IMAGE_FAIL=1 _sbomRun "$tmpdir" --scan -a --force)
+	assertContains "${SBOM_ROW_SBOM}my-app:1.0.0 \[sbom\]" "$output" "failed image scan shows the SBOM result alone"
+	assertContains "no OS packages" "$output" "failed image scan: note about the coverage"
+
+	output=$(SBOM_MODE=replace _sbomRun "$tmpdir" --scan -a --force)
+	assertContains "${SBOM_ROW_SBOM}my-app:1.0.0 \[sbom\]" "$output" "replace: SBOM instead of image"
+
+	output=$(CB_TEMP="$tmpdir" CB_CONTAINER_SBOM_MODE=bogus PATH="$tmpdir/bin:$PATH" "$CT" --scan -a 2>&1)
+	assertContains "Invalid CB_CONTAINER_SBOM_MODE 'bogus'" "$output" "invalid mode is rejected"
+	rm -rf "$tmpdir"
+}
+
+test_scan_multi_sbom() {
+	echo "TEST: --scan img1,img2 merges with the release SBOM like --scan -a"
+	local tmpdir
+	tmpdir=$(mktemp -d)
+	_sbomMockSetup "$tmpdir" my-app 1.0.0
+	_sbomCreate "$tmpdir" 1.0.0 1.0.0
+	output=$(_sbomRun "$tmpdir" --scan my-app:1.0.0,my-app:1.0.0)
+	assertContains "${SBOM_ROW_MERGED}my-app:1.0.0 \[img+sbom\]" "$output" "comma-separated: merged counts, marked"
+	assertContains "counted once" "$output" "comma-separated: note about the merge"
+	assertEquals "sbom image" "$(cut -d' ' -f1 "$tmpdir/trivy.log" | tr '\n' ' ' | sed 's/ $//')" "comma-separated: second image from cache"
+
+	output=$(_sbomRun "$tmpdir" --scan my-app:1.0.0,my-app:1.0.0 --csv)
+	assertContains ";1;1;0;1;my-app:1.0.0$" "$output" "comma-separated csv: merged counts"
+
+	output=$(_sbomRun "$tmpdir" --scan my-app:1.0.0,my-app:1.0.0 --force)
+	assertContains "${SBOM_ROW_MERGED}my-app:1.0.0 \[img+sbom\]" "$output" "comma-separated --force shows the merged counts"
+
+	output=$(SBOM_MODE=replace _sbomRun "$tmpdir" --scan my-app:1.0.0,my-app:1.0.0)
+	assertContains "${SBOM_ROW_SBOM}my-app:1.0.0 \[sbom\]" "$output" "comma-separated replace: SBOM instead of image"
+
+	output=$(SBOM_MODE=off _sbomRun "$tmpdir" --scan my-app:1.0.0,my-app:1.0.0 --force)
+	assertContains "${SBOM_ROW_IMAGE}my-app:1.0.0" "$output" "comma-separated off --force shows the image counts"
+	assertNotContains "sbom\]" "$output" "comma-separated off: not marked"
+
+	output=$(CB_TEMP="$tmpdir" CB_CONTAINER_SBOM_MODE=bogus PATH="$tmpdir/bin:$PATH" "$CT" --scan a,b 2>&1)
+	assertContains "Invalid CB_CONTAINER_SBOM_MODE 'bogus'" "$output" "comma-separated: invalid mode is rejected"
+	rm -rf "$tmpdir"
+}
+
+test_scan_all_sbom_selection
+test_scan_all_sbom_cache_and_fallback
+test_scan_multi_sbom
+
+#########################################################################
 # verbose / env tests (mock docker/nerdctl)
 #########################################################################
 

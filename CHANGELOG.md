@@ -5,10 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.10] - 2026-12-08
+## [1.2.0] - 2026-12-17
 ### Added
-- `bin/packages/agentic-engineering/agentic-engineering.bat` / `agentic-engineering.sh`: new package descriptor for `toolarium-agentic-engineering` (default version `0.4.0`). Downloads the release archive from GitHub, then runs `bin/agentic-setup.bat` / `bin/agentic-setup.sh` to install or update Claude Code user settings (`~/.claude` / `%USERPROFILE%\.claude`).
-- `conf/tool-version-default.properties`: registered `agentic-engineering = 0.4.0` as the default managed tool version.
+- `cb-container` / `cb-container.bat`: `--scan -a` and comma-separated scans (`--scan img1,img2`) also scan the CycloneDX release SBOM of common-gradle-build (`~/.gradle/common-gradle-build-releases`, override with `CB_CONTAINER_RELEASE_PATH`) if there is a corresponding one, and merges it with the image scan; a finding reported by both is counted once. Such images are marked with `[img+sbom]`. `CB_CONTAINER_SBOM_MODE` selects `merge` (default), `replace` (SBOM instead of image, marked `[sbom]`, application dependencies only) or `off`.
+- `bin/packages/agentic-engineering/agentic-engineering.bat` / `agentic-engineering.sh`: new package descriptor for `toolarium-agentic-engineering` (default version `0.5.0`). Downloads the release archive from GitHub, then runs `bin/agentic-setup.bat` / `bin/agentic-setup.sh` to install or update Claude Code user settings (`~/.claude` / `%USERPROFILE%\.claude`).
+- `conf/tool-version-default.properties`: registered `agentic-engineering = 0.5.0` as the default managed tool version.
+
+### Fixed
+- `cb-container`: `--scan -a --force` and `--scan img1,img2 --force` showed `-` instead of the vulnerability counts.
+- `cb-container.bat`: `--scan -a --csv` wrote scan cache files without a timestamp in their name, so the cache was never reused.
+- `cb-container.bat`: comma-separated scans called the container runtime without `call`, which ended the script if the runtime is a batch file.
 
 ## [1.1.9] - 2026-10-11
 ### Fixed

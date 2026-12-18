@@ -68,6 +68,10 @@ set "CB_CONTAINER_VERBOSE=false"
 if not defined CB_REGISTRY_URL set "CB_REGISTRY_URL="
 set "CB_REGISTRY_URL_ENV=!CB_REGISTRY_URL!"
 set "CB_REGISTRY_FLAG=false"
+if not defined CB_CONTAINER_RELEASE_PATH set "CB_CONTAINER_RELEASE_PATH=%USERPROFILE%\.gradle\common-gradle-build-releases"
+if not defined CB_CONTAINER_SBOM_MODE set "CB_CONTAINER_SBOM_MODE=merge"
+set "CB_SCAN_SBOM="
+set "CB_SCAN_SBOM_KEY="
 
 rem read .cb-container config file if present (first line = default parameters)
 if not defined CB_CONTAINER_CONFIG_LOADED if exist ".cb-container" (
@@ -478,6 +482,12 @@ echo                              10 = first 10 lines, 5-10 = lines 5 to 10,
 echo                              5- = from line 5 to end.
 echo  -t, --tail                  Tail (follow) mode, used with -l/--log.
 echo      --scan ^<name^|id^>        Scan an image with trivy. Comma-separated for multiple.
+echo                              With -a or img1,img2, images of common-gradle-build are
+echo                              scanned by their release SBOM and the results merged
+echo                              (marked [img+sbom]). CB_CONTAINER_SBOM_MODE: merge
+echo                              (default), replace (SBOM instead of image, marked
+echo                              [sbom]) or off. The release path can be set via
+echo                              CB_CONTAINER_RELEASE_PATH.
 echo      --registry ^<url^>        Use a remote Docker Registry v2 instead of the local
 echo                              runtime. Combines with --list or --scan. Can also be
 echo                              set via CB_REGISTRY_URL env var. Requires
@@ -1248,6 +1258,8 @@ exit /b 0
 :: scan multiple comma-separated images, display list with VULN column
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :SCAN_MULTIPLE_IMAGES
+call :CHECK_SBOM_MODE
+if errorlevel 1 exit /b 1
 call :DETECT_TRIVY
 if errorlevel 1 exit /b 1
 
@@ -1269,7 +1281,7 @@ if not defined scanMultiNow set "scanMultiNow=%DATE% %TIME:~0,8%"
 
 rem collect running containers
 set "CB_SCANMULTI_PS=!CB_CONTAINER_TEMP!\cb-scanmulti-ps-%RANDOM%%RANDOM%.tmp"
-%CB_CONTAINER_RUNTIME% ps --format "!CB_FMT_PS!" >"!CB_SCANMULTI_PS!" 2>nul
+call %CB_CONTAINER_RUNTIME% ps --format "!CB_FMT_PS!" >"!CB_SCANMULTI_PS!" 2>nul
 
 rem resolve each target to image data
 set "CB_SCANMULTI_IMG=!CB_CONTAINER_TEMP!\cb-scanmulti-img-%RANDOM%%RANDOM%.tmp"
@@ -1285,12 +1297,12 @@ call :TRIM scanMultiOneTarget
 if not defined scanMultiOneTarget goto SCAN_MULTI_RESOLVE_LOOP
 set "CB_SCANMULTI_ONE_TMP=!CB_CONTAINER_TEMP!\cb-scanmulti-one-%RANDOM%%RANDOM%.tmp"
 set "scanMultiFound="
-%CB_CONTAINER_RUNTIME% images --format "!CB_FMT_IMG!" --filter "reference=!scanMultiOneTarget!" > "!CB_SCANMULTI_ONE_TMP!" 2>nul
+call %CB_CONTAINER_RUNTIME% images --format "!CB_FMT_IMG!" --filter "reference=!scanMultiOneTarget!" > "!CB_SCANMULTI_ONE_TMP!" 2>nul
 for /f "usebackq tokens=*" %%a in ("!CB_SCANMULTI_ONE_TMP!") do (echo %%a>> "!CB_SCANMULTI_IMG!" & set "scanMultiFound=true")
 rem fallback: try matching by image ID prefix
 if not defined scanMultiFound (
 	set "CB_SCANMULTI_ALL_TMP=!CB_CONTAINER_TEMP!\cb-scanmulti-allimg-%RANDOM%%RANDOM%.tmp"
-	%CB_CONTAINER_RUNTIME% images --format "!CB_FMT_IMG!" > "!CB_SCANMULTI_ALL_TMP!" 2>nul
+	call %CB_CONTAINER_RUNTIME% images --format "!CB_FMT_IMG!" > "!CB_SCANMULTI_ALL_TMP!" 2>nul
 	for /f "usebackq tokens=1,* delims=|" %%x in ("!CB_SCANMULTI_ALL_TMP!") do (
 		if not defined scanMultiFound (
 			set "scanMultiIdCheck=%%x"
@@ -1331,7 +1343,10 @@ if !scanMultiCount! EQU 0 (
 	goto SCAN_MULTI_CLEANUP
 )
 
-rem iterate images: get vuln count, print via PRINT_IMAGE_LINE
+rem iterate images: get vuln counts (with release SBOM), print via PRINT_SCAN_LINE
+set "scanAllNow=!scanMultiNow!"
+set "scanAllSbomUsed="
+set "scanAllSbomMerged="
 for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_SCANMULTI_IMG!") do (
 	set "smImageId=%%a"
 	set "smRepo=%%b"
@@ -1341,49 +1356,17 @@ for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_SCANMULTI_IMG!") do (
 	set "smRepoTag=!smRepo!:!smTag!"
 	if "!smRepo!"=="^<none^>" set "smRepoTag=^<none^>"
 	set "smShortId=!smImageId:~0,12!"
-	set "smCC=-"
-	set "smHC=-"
-	set "smMC=-"
-	set "smLC=-"
-	rem try cached counts (day-validated, skip if --force)
-	set "smCountsFile="
-	if /I not "!CB_CONTAINER_FORCE!"=="true" for /f "tokens=*" %%f in ('dir /b /o-n "!CB_CONTAINER_TEMP!\!smImageId!-*-trivy.counts" 2^>nul') do (
-		if not defined smCountsFile (
-			set "smCountsCacheTs=%%f"
-			set "smCountsCacheDay=!smCountsCacheTs:~-28,8!"
-			set "smCountsToday=!scanMultiNow:~0,4!!scanMultiNow:~5,2!!scanMultiNow:~8,2!"
-			if "!smCountsCacheDay!"=="!smCountsToday!" (
-				set "smCountsFile=!CB_CONTAINER_TEMP!\%%f"
-				set "_smDate=!smCreated:~0,10!"
-				set "_smTime=!smCreated:~11,8!"
-				set "_smDate=!_smDate:-=!"
-				set "_smTime=!_smTime::=!"
-				set "_smCreatedNorm=!_smDate!-!_smTime!"
-				set "_smCacheStamp=!smCountsCacheTs:~-28,15!"
-				if "!_smCreatedNorm!" GTR "!_smCacheStamp!" set "smCountsFile="
-			)
-		)
-	)
-	if /I not "!CB_CONTAINER_FORCE!"=="true" if defined smCountsFile for /f "usebackq tokens=1,2,3,4,5" %%a in ("!smCountsFile!") do (set "smCC=%%b" & set "smHC=%%c" & set "smMC=%%d" & set "smLC=%%e")
-	rem if no cached counts, scan the image
-	if "!smCC!"=="-" (
-		set "scanAllRows=!CB_CONTAINER_TEMP!\cb-scanmulti-rows-%RANDOM%%RANDOM%.tmp"
-		set "scanVerbosePre=!CB_CONTAINER_TEMP!\cb-scanmulti-vpre-%RANDOM%%RANDOM%.tmp"
-		set "scanVerbosePost=!CB_CONTAINER_TEMP!\cb-scanmulti-vpost-%RANDOM%%RANDOM%.tmp"
-		type nul > "!scanAllRows!"
-		type nul > "!scanVerbosePre!"
-		type nul > "!scanVerbosePost!"
-		set "CB_SCAN_CURRENT=!smRepoTag!"
-		call :SCAN_SINGLE_IMAGE
-		del /f /q "!scanAllRows!" 2>nul
-		del /f /q "!scanVerbosePre!" 2>nul
-		del /f /q "!scanVerbosePost!" 2>nul
-		set "smCountsFile="
-		for /f "tokens=*" %%f in ('dir /b /o-n "!CB_CONTAINER_TEMP!\!smImageId!-*-trivy.counts" 2^>nul') do (
-			if not defined smCountsFile set "smCountsFile=!CB_CONTAINER_TEMP!\%%f"
-		)
-		if defined smCountsFile for /f "usebackq tokens=1,2,3,4,5" %%a in ("!smCountsFile!") do (set "smCC=%%b" & set "smHC=%%c" & set "smMC=%%d" & set "smLC=%%e")
-	)
+	set "saImageId=!smImageId!"
+	set "saRepo=!smRepo!"
+	set "saTag=!smTag!"
+	set "saRepoTag=!smRepoTag!"
+	set "saCreated=!smCreated!"
+	call :SCAN_ALL_IMAGE_COUNTS
+	set "smCC=!saCC!"
+	set "smHC=!saHC!"
+	set "smMC=!saMC!"
+	set "smLC=!saLC!"
+	set "smTagLabel=!saTagLabel!"
 	rem find matching containers and print via PRINT_SCAN_LINE
 	set "smFoundContainer=false"
 	set "smFirstMatch=true"
@@ -1391,21 +1374,21 @@ for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_SCANMULTI_IMG!") do (
 		set "smCid=%%x"
 		set "smCimage=%%y"
 		if "!smCimage!"=="!smRepoTag!" (
-			call :PRINT_SCAN_LINE "!smShortId!" "!smCid!" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smRepoTag!" "!smFirstMatch!"
+			call :PRINT_SCAN_LINE "!smShortId!" "!smCid!" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smTagLabel!" "!smFirstMatch!"
 			set "smFoundContainer=true"
 			set "smFirstMatch=false"
 		) else if "!smCimage!"=="!smRepo!" (
-			call :PRINT_SCAN_LINE "!smShortId!" "!smCid!" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smRepoTag!" "!smFirstMatch!"
+			call :PRINT_SCAN_LINE "!smShortId!" "!smCid!" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smTagLabel!" "!smFirstMatch!"
 			set "smFoundContainer=true"
 			set "smFirstMatch=false"
 		) else if "!smCimage!"=="!smImageId!" (
-			call :PRINT_SCAN_LINE "!smShortId!" "!smCid!" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smRepoTag!" "!smFirstMatch!"
+			call :PRINT_SCAN_LINE "!smShortId!" "!smCid!" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smTagLabel!" "!smFirstMatch!"
 			set "smFoundContainer=true"
 			set "smFirstMatch=false"
 		)
 	)
 	if "!smFoundContainer!"=="false" (
-		call :PRINT_SCAN_LINE "!smShortId!" "-" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smRepoTag!" "true"
+		call :PRINT_SCAN_LINE "!smShortId!" "-" "!smCreated!" "!smCC!" "!smHC!" "!smMC!" "!smLC!" "!smTagLabel!" "true"
 	)
 )
 
@@ -1424,6 +1407,7 @@ if defined scanMultiStartSec if defined scanMultiEndSec (
 )
 if /I not "!CB_CONTAINER_CSV!"=="true" echo %CB_LINE%
 if /I not "!CB_CONTAINER_CSV!"=="true" if defined scanMultiDuration echo %CB_LINEHEADER%Scan completed [!scanMultiDuration!]
+call :PRINT_SBOM_NOTES
 del /f /q "!CB_SCANMULTI_PS!" 2>nul
 del /f /q "!CB_SCANMULTI_IMG!" 2>nul
 exit /b 0
@@ -1433,6 +1417,8 @@ exit /b 0
 :: scan all images, display list with VULN column (reuses PRINT_IMAGE_LINE)
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :SCAN_ALL_IMAGES
+call :CHECK_SBOM_MODE
+if errorlevel 1 exit /b 1
 call :DETECT_TRIVY
 if errorlevel 1 exit /b 1
 
@@ -1461,16 +1447,7 @@ rem count images
 set /a scanAllCount=0
 for /f "usebackq tokens=*" %%a in ("!CB_SCANALL_IMG!") do set /a scanAllCount+=1
 
-rem print header
-if /I "!CB_CONTAINER_CSV!"=="true" (
-	echo IMAGE ID;CONTAINER ID;CREATED;CRIT;HIGH;MED;LOW;TAG
-	goto SCAN_ALL_HEADER_DONE
-)
-echo %CB_LINE%
-set "scanAllHeader=IMAGE ID      CONTAINER ID  CREATED           CRIT HIGH MED  LOW  TAG"
-set "scanAllSpaces=                                                                                                                        "
-set "scanAllPad=!scanAllHeader!!scanAllSpaces!"
-set "scanAllPad=!scanAllPad:~0,120!"
+rem get timestamp (also needed in csv mode: cache file names and cache day check)
 set "CB_SCANALL_TS_TMP=!CB_CONTAINER_TEMP!\cb-scanall-ts-%RANDOM%%RANDOM%.tmp"
 powershell -NoProfile -Command "$n=Get-Date; $n.ToString('yyyyMMdd-HHmmss'); $n.ToString('yyyy-MM-dd HH:mm:ss')" > "!CB_SCANALL_TS_TMP!" 2>nul
 set /a scanAllTsLine=0
@@ -1482,6 +1459,17 @@ for /f "usebackq tokens=*" %%t in ("!CB_SCANALL_TS_TMP!") do (
 del /f /q "!CB_SCANALL_TS_TMP!" 2>nul
 if not defined scanTimestamp set "scanTimestamp=00000000-000000"
 if not defined scanAllNow set "scanAllNow=%DATE% %TIME:~0,8%"
+
+rem print header
+if /I "!CB_CONTAINER_CSV!"=="true" (
+	echo IMAGE ID;CONTAINER ID;CREATED;CRIT;HIGH;MED;LOW;TAG
+	goto SCAN_ALL_HEADER_DONE
+)
+echo %CB_LINE%
+set "scanAllHeader=IMAGE ID      CONTAINER ID  CREATED           CRIT HIGH MED  LOW  TAG"
+set "scanAllSpaces=                                                                                                                        "
+set "scanAllPad=!scanAllHeader!!scanAllSpaces!"
+set "scanAllPad=!scanAllPad:~0,120!"
 set "scanAllRight=!scanAllNow! - !scanAllCount! image(s)"
 call :STRLEN scanAllRight scanAllRightLen
 set /a scanAllTrim=120 - !scanAllRightLen!
@@ -1495,6 +1483,8 @@ if !scanAllCount! EQU 0 (
 	goto SCAN_ALL_CLEANUP
 )
 
+set "scanAllSbomUsed="
+set "scanAllSbomMerged="
 rem iterate images: get vuln count, then print via PRINT_IMAGE_LINE
 for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_SCANALL_IMG!") do (
 	set "saImageId=%%a"
@@ -1511,46 +1501,7 @@ for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_SCANALL_IMG!") do (
 	set "saMC=-"
 	set "saLC=-"
 
-	rem try cached counts (validate day boundary, skip if --force)
-	set "saCountsFile="
-	if /I not "!CB_CONTAINER_FORCE!"=="true" for /f "tokens=*" %%f in ('dir /b /o-n "!CB_CONTAINER_TEMP!\!saImageId!-*-trivy.counts" 2^>nul') do (
-		if not defined saCountsFile (
-			set "saCountsCacheTs=%%f"
-			set "saCountsCacheDay=!saCountsCacheTs:~-28,8!"
-			set "saCountsToday=!scanAllNow:~0,4!!scanAllNow:~5,2!!scanAllNow:~8,2!"
-			if "!saCountsCacheDay!"=="!saCountsToday!" (
-				set "saCountsFile=!CB_CONTAINER_TEMP!\%%f"
-				set "_saDate=!saCreated:~0,10!"
-				set "_saTime=!saCreated:~11,8!"
-				set "_saDate=!_saDate:-=!"
-				set "_saTime=!_saTime::=!"
-				set "_saCreatedNorm=!_saDate!-!_saTime!"
-				set "_saCacheStamp=!saCountsCacheTs:~-28,15!"
-				if "!_saCreatedNorm!" GTR "!_saCacheStamp!" set "saCountsFile="
-			)
-		)
-	)
-	if /I not "!CB_CONTAINER_FORCE!"=="true" if defined saCountsFile for /f "usebackq tokens=1,2,3,4,5" %%a in ("!saCountsFile!") do (set "saCC=%%b" & set "saHC=%%c" & set "saMC=%%d" & set "saLC=%%e")
-
-	rem if no cached counts, scan the image
-	if "!saCC!"=="-" (
-		set "scanAllRows=!CB_CONTAINER_TEMP!\cb-scanall-rows-%RANDOM%%RANDOM%.tmp"
-		set "scanVerbosePre=!CB_CONTAINER_TEMP!\cb-scanall-vpre-%RANDOM%%RANDOM%.tmp"
-		set "scanVerbosePost=!CB_CONTAINER_TEMP!\cb-scanall-vpost-%RANDOM%%RANDOM%.tmp"
-		type nul > "!scanAllRows!"
-		type nul > "!scanVerbosePre!"
-		type nul > "!scanVerbosePost!"
-		set "CB_SCAN_CURRENT=!saRepoTag!"
-		call :SCAN_SINGLE_IMAGE
-		del /f /q "!scanAllRows!" 2>nul
-		del /f /q "!scanVerbosePre!" 2>nul
-		del /f /q "!scanVerbosePost!" 2>nul
-		set "saCountsFile="
-		for /f "tokens=*" %%f in ('dir /b /o-n "!CB_CONTAINER_TEMP!\!saImageId!-*-trivy.counts" 2^>nul') do (
-			if not defined saCountsFile set "saCountsFile=!CB_CONTAINER_TEMP!\%%f"
-		)
-		if defined saCountsFile for /f "usebackq tokens=1,2,3,4,5" %%a in ("!saCountsFile!") do (set "saCC=%%b" & set "saHC=%%c" & set "saMC=%%d" & set "saLC=%%e")
-	)
+	call :SCAN_ALL_IMAGE_COUNTS
 
 	rem find matching containers and print via PRINT_SCAN_LINE
 	set "saFoundContainer=false"
@@ -1559,21 +1510,21 @@ for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_SCANALL_IMG!") do (
 		set "saCid=%%x"
 		set "saCimage=%%y"
 		if "!saCimage!"=="!saRepoTag!" (
-			call :PRINT_SCAN_LINE "!saShortId!" "!saCid!" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saRepoTag!" "!saFirstMatch!"
+			call :PRINT_SCAN_LINE "!saShortId!" "!saCid!" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saTagLabel!" "!saFirstMatch!"
 			set "saFoundContainer=true"
 			set "saFirstMatch=false"
 		) else if "!saCimage!"=="!saRepo!" (
-			call :PRINT_SCAN_LINE "!saShortId!" "!saCid!" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saRepoTag!" "!saFirstMatch!"
+			call :PRINT_SCAN_LINE "!saShortId!" "!saCid!" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saTagLabel!" "!saFirstMatch!"
 			set "saFoundContainer=true"
 			set "saFirstMatch=false"
 		) else if "!saCimage!"=="!saImageId!" (
-			call :PRINT_SCAN_LINE "!saShortId!" "!saCid!" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saRepoTag!" "!saFirstMatch!"
+			call :PRINT_SCAN_LINE "!saShortId!" "!saCid!" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saTagLabel!" "!saFirstMatch!"
 			set "saFoundContainer=true"
 			set "saFirstMatch=false"
 		)
 	)
 	if "!saFoundContainer!"=="false" (
-		call :PRINT_SCAN_LINE "!saShortId!" "-" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saRepoTag!" "true"
+		call :PRINT_SCAN_LINE "!saShortId!" "-" "!saCreated!" "!saCC!" "!saHC!" "!saMC!" "!saLC!" "!saTagLabel!" "true"
 	)
 )
 
@@ -1592,9 +1543,198 @@ if defined scanAllStartSec if defined scanAllEndSec (
 )
 if /I not "!CB_CONTAINER_CSV!"=="true" echo %CB_LINE%
 if /I not "!CB_CONTAINER_CSV!"=="true" if defined scanAllDuration echo %CB_LINEHEADER%Scan completed [!scanAllDuration!]
+call :PRINT_SBOM_NOTES
 del /f /q "!CB_SCANALL_PS!" 2>nul
 del /f /q "!CB_SCANALL_IMG!" 2>nul
 exit /b 0
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:_INFO -validate CB_CONTAINER_SBOM_MODE, errorlevel 1 if invalid
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:CHECK_SBOM_MODE
+set "sbomModeOk="
+for %%m in (merge replace off) do if /I "!CB_CONTAINER_SBOM_MODE!"=="%%m" set "sbomModeOk=1"
+if defined sbomModeOk exit /b 0
+echo %CB_LINEHEADER%Invalid CB_CONTAINER_SBOM_MODE '!CB_CONTAINER_SBOM_MODE!', use merge, replace or off.>&2
+exit /b 1
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:_INFO -print the notes about release SBOMs below the summary table
+rem in: scanAllSbomMerged, scanAllSbomUsed
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:PRINT_SBOM_NOTES
+set "scanAllMergeNote=combine the image scan with their release SBOM; findings of both are counted once."
+if defined scanAllSbomMerged if /I "!CB_CONTAINER_CSV!"=="true" (echo %CB_LINEHEADER%Some images !scanAllMergeNote!>&2) else (echo %CB_LINEHEADER%Images marked with [img+sbom] !scanAllMergeNote!)
+set "scanAllSbomNote=were scanned by their release SBOM only: application dependencies, no OS packages. Full scan: %PN% --scan <image>"
+if defined scanAllSbomUsed if /I "!CB_CONTAINER_CSV!"=="true" (echo %CB_LINEHEADER%Some images !scanAllSbomNote!>&2) else (echo %CB_LINEHEADER%Images marked with [sbom] !scanAllSbomNote!)
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:_INFO -vuln counts of the current image for --scan -a and comma-separated scans: scan the release SBOM
+rem if there is one and merge it with the image scan, or use it instead of the
+rem image (replace). Without an SBOM, or if its scan fails, only the image is
+rem scanned; if the image scan fails, the SBOM result is shown alone.
+rem in: saImageId, saRepo, saTag, saRepoTag, saCreated
+rem out: saCC saHC saMC saLC saTagLabel
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:SCAN_ALL_IMAGE_COUNTS
+set "saCC=-" & set "saHC=-" & set "saMC=-" & set "saLC=-"
+set "saTagLabel=!saRepoTag!"
+set "CB_SCAN_SBOM="
+if /I not "!CB_CONTAINER_SBOM_MODE!"=="off" call :FIND_RELEASE_SBOM
+if not defined CB_SCAN_SBOM goto SCAN_ALL_IMAGE_ONLY
+set "saCacheId=!CB_SCAN_SBOM_KEY!_!saImageId!"
+call :SCAN_ALL_COUNTS
+set "CB_SCAN_SBOM="
+if "!saCC!"=="-" goto SCAN_ALL_IMAGE_ONLY
+set "saSbomCounts=!saCC! !saHC! !saMC! !saLC!"
+set "saSbomJson="
+if defined saCountsFile set "saSbomJson=!saCountsFile:.counts=.json!"
+if /I not "!CB_CONTAINER_SBOM_MODE!"=="merge" goto SCAN_ALL_SBOM_ONLY
+
+rem merge: scan the image as well, then count the findings of both once
+set "saCC=-" & set "saHC=-" & set "saMC=-" & set "saLC=-"
+set "saCacheId=!saImageId!"
+call :SCAN_ALL_COUNTS
+if "!saCC!"=="-" goto SCAN_ALL_SBOM_ONLY
+set "saImageCounts=!saCC! !saHC! !saMC! !saLC!"
+set "saImageJson="
+if defined saCountsFile set "saImageJson=!saCountsFile:.counts=.json!"
+set "saMerged="
+if defined saImageJson if defined saSbomJson if exist "!saImageJson!" if exist "!saSbomJson!" (
+	for /f "tokens=1,2,3,4" %%a in ('powershell -NoProfile -Command "$seen=@{}; $n=@{CRITICAL=0;HIGH=0;MEDIUM=0;LOW=0}; foreach($f in @($env:saImageJson,$env:saSbomJson)){ $d=Get-Content -LiteralPath $f -Raw | ConvertFrom-Json; foreach($r in $d.Results){ foreach($v in $r.Vulnerabilities){ $k=[string]$v.VulnerabilityID+'|'+$v.PkgName+'|'+$v.InstalledVersion; if(-not $seen.ContainsKey($k)){ $seen[$k]=1; if($n.ContainsKey([string]$v.Severity)){ $n[[string]$v.Severity]++ } } } } }; '{0} {1} {2} {3}' -f $n.CRITICAL,$n.HIGH,$n.MEDIUM,$n.LOW" 2^>nul') do (
+		set "saCC=%%a" & set "saHC=%%b" & set "saMC=%%c" & set "saLC=%%d"
+		set "saMerged=true"
+	)
+)
+if not defined saMerged goto SCAN_ALL_SBOM_ONLY
+set "scanAllSbomMerged=true"
+if /I not "!CB_CONTAINER_CSV!"=="true" set "saTagLabel=!saRepoTag! [img+sbom]"
+goto :eof
+
+:SCAN_ALL_SBOM_ONLY
+for /f "tokens=1,2,3,4" %%a in ("!saSbomCounts!") do (set "saCC=%%a" & set "saHC=%%b" & set "saMC=%%c" & set "saLC=%%d")
+set "scanAllSbomUsed=true"
+if /I not "!CB_CONTAINER_CSV!"=="true" set "saTagLabel=!saRepoTag! [sbom]"
+goto :eof
+
+:SCAN_ALL_IMAGE_ONLY
+set "saCC=-" & set "saHC=-" & set "saMC=-" & set "saLC=-"
+set "saCacheId=!saImageId!"
+call :SCAN_ALL_COUNTS
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:_INFO -read the vuln counts of the current image, scan if not cached
+rem in: saCacheId, saRepoTag, saCreated  out: saCC saHC saMC saLC
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:SCAN_ALL_COUNTS
+rem try cached counts (validate day boundary, skip if --force)
+set "saCountsFile="
+if /I not "!CB_CONTAINER_FORCE!"=="true" for /f "tokens=*" %%f in ('dir /b /o-n "!CB_CONTAINER_TEMP!\!saCacheId!-*-trivy.counts" 2^>nul') do (
+	if not defined saCountsFile (
+		set "saCountsCacheTs=%%f"
+		set "saCountsCacheDay=!saCountsCacheTs:~-28,8!"
+		set "saCountsToday=!scanAllNow:~0,4!!scanAllNow:~5,2!!scanAllNow:~8,2!"
+		if "!saCountsCacheDay!"=="!saCountsToday!" (
+			set "saCountsFile=!CB_CONTAINER_TEMP!\%%f"
+			set "_saDate=!saCreated:~0,10!"
+			set "_saTime=!saCreated:~11,8!"
+			set "_saDate=!_saDate:-=!"
+			set "_saTime=!_saTime::=!"
+			set "_saCreatedNorm=!_saDate!-!_saTime!"
+			set "_saCacheStamp=!saCountsCacheTs:~-28,15!"
+			if "!_saCreatedNorm!" GTR "!_saCacheStamp!" set "saCountsFile="
+		)
+	)
+)
+if /I not "!CB_CONTAINER_FORCE!"=="true" if defined saCountsFile for /f "usebackq tokens=1,2,3,4,5" %%a in ("!saCountsFile!") do (set "saCC=%%b" & set "saHC=%%c" & set "saMC=%%d" & set "saLC=%%e")
+
+rem if no cached counts, scan the image
+if "!saCC!"=="-" (
+	set "scanAllRows=!CB_CONTAINER_TEMP!\cb-scanall-rows-%RANDOM%%RANDOM%.tmp"
+	set "scanVerbosePre=!CB_CONTAINER_TEMP!\cb-scanall-vpre-%RANDOM%%RANDOM%.tmp"
+	set "scanVerbosePost=!CB_CONTAINER_TEMP!\cb-scanall-vpost-%RANDOM%%RANDOM%.tmp"
+	type nul > "!scanAllRows!"
+	type nul > "!scanVerbosePre!"
+	type nul > "!scanVerbosePost!"
+	set "CB_SCAN_CURRENT=!saRepoTag!"
+	call :SCAN_SINGLE_IMAGE
+	del /f /q "!scanAllRows!" 2>nul
+	del /f /q "!scanVerbosePre!" 2>nul
+	del /f /q "!scanVerbosePost!" 2>nul
+	set "saCountsFile="
+	for /f "tokens=*" %%f in ('dir /b /o-n "!CB_CONTAINER_TEMP!\!saCacheId!-*-trivy.counts" 2^>nul') do (
+		if not defined saCountsFile set "saCountsFile=!CB_CONTAINER_TEMP!\%%f"
+	)
+	if defined saCountsFile for /f "usebackq tokens=1,2,3,4,5" %%a in ("!saCountsFile!") do (set "saCC=%%b" & set "saHC=%%c" & set "saMC=%%d" & set "saLC=%%e")
+)
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:_INFO -find the common-gradle-build release SBOM of the current image
+rem in: saRepo, saTag, saCreated  out: CB_SCAN_SBOM, CB_SCAN_SBOM_KEY (empty if none)
+rem layout: release-path\[componentId\]name\version-or-snapshot\sbom\name.cdx.json
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:FIND_RELEASE_SBOM
+set "CB_SCAN_SBOM="
+set "CB_SCAN_SBOM_KEY="
+if not exist "!CB_CONTAINER_RELEASE_PATH!\" goto :eof
+if not defined saRepo goto :eof
+if not defined saTag goto :eof
+if "!saRepo!"=="<none>" goto :eof
+if "!saTag!"=="<none>" goto :eof
+set "sbomName=!saRepo!"
+:FIND_RELEASE_SBOM_NAME
+rem strip registry and path
+if not "!sbomName:*/=!"=="!sbomName!" (
+	set "sbomName=!sbomName:*/=!"
+	goto FIND_RELEASE_SBOM_NAME
+)
+set "sbomFolder=!saTag!"
+if not "!saTag:SNAPSHOT=!"=="!saTag!" set "sbomFolder=snapshot"
+for /d %%c in ("!CB_CONTAINER_RELEASE_PATH!\*") do if not defined CB_SCAN_SBOM call :CHECK_RELEASE_SBOM "%%c\!sbomName!\!sbomFolder!\sbom"
+if not defined CB_SCAN_SBOM call :CHECK_RELEASE_SBOM "!CB_CONTAINER_RELEASE_PATH!\!sbomName!\!sbomFolder!\sbom"
+if not defined CB_SCAN_SBOM goto :eof
+rem the cache key depends on size and time of the SBOM
+for %%f in ("!CB_SCAN_SBOM!") do set "CB_SCAN_SBOM_KEY=sbom%%~zf%%~tf"
+for %%s in (/ . - _) do set "CB_SCAN_SBOM_KEY=!CB_SCAN_SBOM_KEY:%%s=!"
+set "CB_SCAN_SBOM_KEY=!CB_SCAN_SBOM_KEY::=!"
+set "CB_SCAN_SBOM_KEY=!CB_SCAN_SBOM_KEY: =!"
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:_INFO -set CB_SCAN_SBOM if the given sbom directory has an SBOM of the image
+rem %~1=sbom directory
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:CHECK_RELEASE_SBOM
+if not exist "%~1\" goto :eof
+set "sbomFile=%~1\!sbomName!.cdx.json"
+if exist "!sbomFile!" goto CHECK_RELEASE_SBOM_FILE
+rem cyclonedxOutputName can be customized: accept another name if it is unambiguous
+set "sbomFile="
+set /a sbomCount=0
+for %%f in ("%~1\*.cdx.json") do (
+	set "sbomFile=%%f"
+	set /a sbomCount+=1
+)
+if not !sbomCount! EQU 1 goto :eof
+:CHECK_RELEASE_SBOM_FILE
+for %%f in ("!sbomFile!") do if %%~zf EQU 0 goto :eof
+if not "!sbomFolder!"=="snapshot" goto CHECK_RELEASE_SBOM_OK
+rem all snapshot versions share one folder which is only refreshed by the gradle release task:
+rem the version must match and the SBOM must not be older than the image
+powershell -NoProfile -Command "try { $c=(Get-Content -LiteralPath $env:sbomFile -Raw | ConvertFrom-Json).metadata.component; if ($c.name -cne $env:sbomName -or $c.version -cne $env:saTag) { exit 1 }; $t=($env:saCreated -split ' ')[0..2] -join ' '; $d=[DateTimeOffset]::ParseExact($t, 'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture); if ((Get-Item -LiteralPath $env:sbomFile).LastWriteTimeUtc -lt $d.UtcDateTime) { exit 1 }; exit 0 } catch { exit 1 }" >nul 2>nul
+if errorlevel 1 goto :eof
+:CHECK_RELEASE_SBOM_OK
+set "CB_SCAN_SBOM=!sbomFile!"
+goto :eof
 
 
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -1790,6 +1930,8 @@ del /f /q "!CB_SCAN_TMPFILE!" 2>nul
 :SCAN_ID_SLUG
 if not defined scanImageId set "scanImageId=!CB_CONTAINER_RESOLVED_IMAGE:/=-!"
 set "scanImageId=!scanImageId::=-!"
+rem separate cache entry for an SBOM based scan
+if defined CB_SCAN_SBOM set "scanImageId=!saCacheId!"
 rem get image creation timestamp for cache validation (format: YYYY-MM-DD HH:MM:SS ...)
 set "scanImageCreated="
 set "CB_SCAN_CREATED_TMP=!CB_CONTAINER_TEMP!\cb-scan-created-%RANDOM%%RANDOM%.tmp"
@@ -1866,13 +2008,14 @@ if "!scanCacheValid!"=="true" if exist "!scanRows!" (
 	type "!scanRowsToUse!" >> "!scanAllRows!"
 	goto :eof
 )
-if /I "!CB_CONTAINER_VERBOSE!"=="true" if not exist "!scanJson!" echo %CB_LINEHEADER%trivy image --quiet --format json !CB_CONTAINER_RESOLVED_IMAGE! >> "!scanVerbosePre!"
+if not defined CB_SCAN_SBOM if /I "!CB_CONTAINER_VERBOSE!"=="true" if not exist "!scanJson!" echo %CB_LINEHEADER%trivy image --quiet --format json !CB_CONTAINER_RESOLVED_IMAGE! >> "!scanVerbosePre!"
 if /I "!CB_CONTAINER_VERBOSE!"=="true" if exist "!scanJson!" echo %CB_LINEHEADER%Using cached scan result for '!CB_CONTAINER_RESOLVED_IMAGE!', reformatting. >> "!scanVerbosePre!"
-rem scan only if json not already cached
+rem scan only if json not already cached (the redirect creates the file, so an SBOM scan skips the image scan)
+if defined CB_SCAN_SBOM if not exist "!scanJson!" call trivy sbom --quiet --format json "!CB_SCAN_SBOM!" 2>"!scanJson!.err" > "!scanJson!"
 if not exist "!scanJson!" call trivy image --quiet --format json !CB_CONTAINER_RESOLVED_IMAGE! 2>"!scanJson!.err" > "!scanJson!"
 set "scanJsonHasContent="
 if exist "!scanJson!" for /f "usebackq" %%a in ("!scanJson!") do set "scanJsonHasContent=1"
-if not defined scanJsonHasContent (
+if not defined scanJsonHasContent if not defined CB_SCAN_SBOM (
 	rem direct trivy scan failed - fall back to runtime save (handles nerdctl/containerd images)
 	del /f /q "!scanJson!" 2>nul
 	echo %CB_LINEHEADER%Saving '!CB_CONTAINER_RESOLVED_IMAGE!' via '!CB_CONTAINER_RUNTIME! save' for trivy scan ^(this may take a while^)...
@@ -1889,8 +2032,9 @@ if not defined scanJsonHasContent (
 )
 if not defined scanJsonHasContent (
 	del /f /q "!scanJson!" 2>nul
-	echo %CB_LINEHEADER%Trivy scan failed for '!CB_CONTAINER_RESOLVED_IMAGE!'.
-	if exist "!scanJson!.err" type "!scanJson!.err"
+	rem a failed SBOM scan is not reported, the caller scans the image instead
+	if not defined CB_SCAN_SBOM echo %CB_LINEHEADER%Trivy scan failed for '!CB_CONTAINER_RESOLVED_IMAGE!'.
+	if not defined CB_SCAN_SBOM if exist "!scanJson!.err" type "!scanJson!.err"
 	del /f /q "!scanJson!.err" 2>nul
 	del /f /q "!scanAllRows!" "!scanVerbosePre!" "!scanVerbosePost!" 2>nul
 	exit /b 1

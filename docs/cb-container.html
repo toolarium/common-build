@@ -241,6 +241,31 @@ cb-container --scan my-app -f               # force rescan (ignore cache)</code>
 
 <p>When combined with <code>-a</code> / <code>--all</code>, scans every image and displays a list-style table with per-severity columns (<strong>CRIT</strong>, <strong>HIGH</strong>, <strong>MED</strong>, <strong>LOW</strong>) replacing SIZE and STARTED. Scanning multiple comma-separated images uses the same format. Supports image ID prefixes.</p>
 
+<h4>Release SBOMs of common-gradle-build</h4>
+
+<p><code>--scan -a</code> and comma-separated scans (<code>--scan img1,img2</code>) look for a CycloneDX SBOM in the release folder of <a href="https://github.com/toolarium/common-gradle-build">common-gradle-build</a>. If there is a corresponding one, it is scanned with <code>trivy sbom</code> in addition to the image, and the results are merged: a finding reported by both scans (same vulnerability, package and version) is counted once. The tag is marked with <code>[img+sbom]</code>. The release folder is:</p>
+
+<pre><code>~/.gradle/common-gradle-build-releases/[&lt;componentId&gt;/]&lt;name&gt;/&lt;version&gt;/sbom/&lt;name&gt;.cdx.json</code></pre>
+
+<ul>
+<li>The image name (without registry and path) and the tag must match the project name and version.</li>
+<li>All snapshot versions share the folder <code>snapshot</code>. Its SBOM is only used if it has the same version and is not older than the image.</li>
+<li>Without a corresponding SBOM, or if its scan fails, only the image is scanned. If the image scan fails, the SBOM result is shown alone, marked with <code>[sbom]</code>.</li>
+<li>Both results are cached separately, so a new SBOM only needs an SBOM scan and a new image only an image scan.</li>
+<li>Set <code>CB_CONTAINER_RELEASE_PATH</code> to use another release folder.</li>
+</ul>
+
+<p><code>CB_CONTAINER_SBOM_MODE</code> selects how the SBOM is used:</p>
+
+<table>
+<tr><th>Value</th><th>Behaviour</th></tr>
+<tr><td><code>merge</code> (default)</td><td>Image and SBOM are scanned, the results merged. Covers the base image (OS packages) and the application dependencies, including ones trivy cannot identify in the image, such as shaded jars.</td></tr>
+<tr><td><code>replace</code></td><td>The SBOM is scanned instead of the image, marked with <code>[sbom]</code>. Faster, but the SBOM contains the application runtime dependencies only: vulnerabilities in the base image (OS packages, Java runtime) are not counted.</td></tr>
+<tr><td><code>off</code></td><td>Release SBOMs are ignored, all images are scanned directly.</td></tr>
+</table>
+
+<p><strong>Note:</strong> The merge applies to the summary tables of <code>--scan -a</code> and comma-separated scans. <code>cb-container --scan &lt;image&gt;</code> lists the findings of the image scan. With <code>--csv</code> the tag is not marked; a note is written to stderr.</p>
+
 <h3>Wide Output (<code>-w</code>, <code>--wide</code>)</h3>
 
 <p>Shows full (untruncated) PACKAGE, INSTALLED, and FIXED columns with a wider separator line.</p>

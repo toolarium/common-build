@@ -90,24 +90,62 @@
 
 <p>To install a specific version:</p>
 
-<pre><code>cb --install agentic-engineering 0.4.0</code></pre>
+<pre><code>cb --install agentic-engineering 0.5.0</code></pre>
 
 <h2>What Gets Installed</h2>
 
-<p>The setup script (<code>agentic-setup.sh</code> / <code>agentic-setup.bat</code>) installs Claude Code configuration into your user home directory:</p>
+<p>The setup script (<code>agentic-setup.sh</code> / <code>agentic-setup.bat</code>) installs Claude Code configuration into your user home directory. Your own settings, skills and agents are kept, and every changed file is backed up first:</p>
 
 <ul>
-<li><strong>Rules</strong> &mdash; project-specific instructions and conventions for toolarium repositories</li>
-<li><strong>Permissions</strong> &mdash; allowed tools and operations for agentic workflows</li>
-<li><strong>Hooks</strong> &mdash; lifecycle hooks that enhance Claude Code&rsquo;s behavior in toolarium projects</li>
+<li><strong>Rules</strong> &mdash; generic working rules for every session, including the agent part of the Definition of Done</li>
+<li><strong>Permissions</strong> &mdash; deny/ask rules (e.g. no <code>git commit</code>/<code>git push</code>, no access to credentials); the <code>auto</code> and <code>bypassPermissions</code> modes are disabled</li>
+<li><strong>Hooks</strong> &mdash; credential and override checks, project type and organization context, organization hooks, data privacy (they need Bash; on Windows without Git Bash, everything else is installed)</li>
+<li><strong>Skills</strong> &mdash; on-demand guideline sets that the agent loads when a task touches their topic</li>
+<li><strong>Agents</strong> &mdash; a read-only <code>reviewer</code> subagent that checks changes; its model can be set with <code>--reviewer-model &lt;model&gt;</code> when running the setup script (default <code>inherit</code>)</li>
 </ul>
+
+<h2>Project Type Context (common-gradle-build projects)</h2>
+
+<p>For projects built with <a href="https://github.com/toolarium/common-gradle-build">common-gradle-build</a>, the <code>project-type-context.sh</code> SessionStart hook reads <code>projectType</code> from <code>gradle.properties</code> and automatically adds the relevant skills to the session context. No manual configuration is needed.</p>
+
+<pre><code># gradle.properties
+projectType = java-library</code></pre>
+
+<p>Each project type maps to a set of skills (e.g. <code>toolarium-java-coding-standards</code>, <code>toolarium-dockerfile</code>, <code>toolarium-quarkus-health-checks</code>). See the <a href="https://github.com/toolarium/common-gradle-build/blob/master/docs/agentic-engineering.md">common-gradle-build agentic engineering documentation</a> for the full skill mapping per project type.</p>
+
+<h2>Organization Configuration</h2>
+
+<p>An <a href="organization-config.html">organization config</a> can add its own agentic configuration &mdash; it can only add to the generic setup, never weaken it:</p>
+
+<ul>
+<li><code>agentic/</code> &mdash; rules, Definition of Done, deny/ask permissions, skills, project-type lists and hooks of the organization</li>
+<li><code>conf/</code> &mdash; the data-privacy word list (protected words are replaced by tokens before Claude sees them)</li>
+</ul>
+
+<p>The organization is resolved <strong>per project</strong>, the same way the build does it: the hooks call <code>cb --setenv</code> in the project folder, so the project's git remote selects the organization config. One installation therefore serves several organizations. Only the deny/ask rules are installed, as the union of all organization configs found, because Claude Code can't switch permissions per project; re-run the setup after a change.</p>
+
+<p>Several organizations can share a <strong>general config</strong>. An organization inherits it from its own <code>bin/cb-custom.sh</code> / <code>bin/cb-custom.bat</code>: in <code>customConfigUpdateEnd</code> / <code>:CUSTOM_CONFIG_UPDATE_END</code> (lifecycle hook <code>custom-config-update-end</code>) it calls <code>agentic-parent-update</code> of the installed package, which fetches the general config into <code>parent/</code> of the local organization config copy:</p>
+
+<pre><code>customConfigUpdateEnd() {
+	agenticBin="$CB_HOME/current/agentic-engineering/bin"
+	[ -f "$agenticBin/agentic-parent-update.sh" ] &amp;&amp; bash "$agenticBin/agentic-parent-update.sh" "https://git.example.com/group/general-config.git"
+	[ -f "$agenticBin/agentic-setup.sh" ] &amp;&amp; bash "$agenticBin/agentic-setup.sh"
+	return 0
+}</code></pre>
+
+<p>The setup call is optional; it applies changed deny/ask rules right away. A new <code>organization-config</code> project of <a href="https://github.com/toolarium/common-gradle-build">common-gradle-build</a> gets samples of all files. For details see the <a href="https://github.com/toolarium/toolarium-agentic-engineering/blob/main/docs/organization-layer.md">organization layer</a> and <a href="https://github.com/toolarium/toolarium-agentic-engineering#data-privacy">data privacy</a> documentation.</p>
+
+<h2>Project Configuration File</h2>
+
+<p>Adding a <code>.toolarium-agentic-engineering</code> file to a project root enables project-level configuration. An empty file keeps all hooks active and signals that the project participates in toolarium-agentic-engineering support. Set <code>hooks = off</code> (together with a matching entry in the Overrides table of <code>AGENTS.md</code>) to disable all toolarium hooks for that project. Only a human may change the file.</p>
 
 <h2>See Also</h2>
 
 <ul>
 <li><a href="https://github.com/toolarium/toolarium-agentic-engineering">toolarium-agentic-engineering</a> &mdash; the upstream project</li>
+<li><a href="https://github.com/toolarium/toolarium-agentic-engineering/blob/main/docs/organization-layer.md">Organization layer</a> &mdash; organization and general config in detail</li>
+<li><a href="https://github.com/toolarium/common-gradle-build/blob/master/docs/agentic-engineering.md">common-gradle-build agentic engineering docs</a> &mdash; project-type skill mapping, organization config samples</li>
 <li><a href="index.html">common-build</a> &mdash; back to main documentation</li>
-<li><a href="https://github.com/toolarium/common-gradle-build">common-gradle-build</a> &mdash; Gradle build framework</li>
 </ul>
 
 </body>

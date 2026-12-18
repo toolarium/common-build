@@ -74,6 +74,7 @@ call :TEST_SCAN_ALL_CACHE_REUSE
 call :TEST_SCAN_ALL_CACHE_DAY_EXPIRED
 call :TEST_SCAN_ALL_CACHE_IMAGE_NEWER
 call :TEST_SCAN_ALL_CACHE_FORCE
+call :TEST_SCAN_ALL_SBOM
 
 call :TEST_HELP_INSIDE_PROJECT_EXAMPLE
 call :TEST_VERBOSE_START_SHOWS_EXECUTE
@@ -1053,6 +1054,155 @@ if exist "!CF_MARKER!" (
 )
 del /f /q "!OUT!" 2>nul
 if exist "!CFTMPDIR!" rmdir /s /q "!CFTMPDIR!" >nul 2>nul
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:TEST_SCAN_ALL_SBOM
+:: Verifies that --scan -a merges the image scan with the common-gradle-build
+:: release SBOM if there is a corresponding one (CB_CONTAINER_SBOM_MODE merge,
+:: replace, off). The mock trivy reports CVE-I (LOW) and CVE-B (HIGH) for an
+:: image, CVE-S (CRITICAL) and the same CVE-B for an SBOM.
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+echo TEST: --scan -a merges the image scan with the corresponding release SBOM
+set "SB_CREATED=2026-01-01 08:00:00 +0000 UTC"
+set "SB_MODE="
+call :SBOM_CASE "release" merge my-app 1.0.0 1.0.0 1.0.0
+call :SBOM_CASE "release with registry" merge reg.example.com:5000/team/my-app 1.0.0 1.0.0 1.0.0
+call :SBOM_CASE "no release" image my-app 1.0.0
+call :SBOM_CASE "other version" image my-app 1.0.0 1.0.1 1.0.1
+call :SBOM_CASE "other image" image app 1.0.0 1.0.0 1.0.0
+call :SBOM_CASE "snapshot" merge my-app 1.0.1-SNAPSHOT snapshot 1.0.1-SNAPSHOT
+call :SBOM_CASE "snapshot of other version" image my-app 1.0.1-SNAPSHOT snapshot 1.0.2-SNAPSHOT
+set "SB_SBOM_TIME=2025-01-01"
+call :SBOM_CASE "image newer than snapshot SBOM" image my-app 1.0.1-SNAPSHOT snapshot 1.0.1-SNAPSHOT
+set "SB_SBOM_TIME="
+set "TRIVY_SBOM_FAIL=1"
+call :SBOM_CASE "failed SBOM scan" image my-app 1.0.0 1.0.0 1.0.0
+set "TRIVY_SBOM_FAIL="
+set "TRIVY_IMAGE_FAIL=1"
+call :SBOM_CASE "failed image scan" sbom my-app 1.0.0 1.0.0 1.0.0
+set "TRIVY_IMAGE_FAIL="
+set "SB_MODE=merge"
+call :SBOM_CASE "mode merge" merge my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE=replace"
+call :SBOM_CASE "mode replace" sbom my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE=off"
+call :SBOM_CASE "mode off" image my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE=bogus"
+call :SBOM_CASE "invalid mode" invalid my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE="
+rem csv: the second run has to take the results from the cache (cache file names with timestamp)
+set "SB_EXTRA=--csv"
+call :SBOM_CASE "csv" csv my-app 1.0.0 1.0.0 1.0.0
+set "SB_EXTRA="
+
+echo TEST: --scan img1,img2 merges with the release SBOM like --scan -a
+set "SB_ARGS=my-app:1.0.0,my-app:1.0.0"
+call :SBOM_CASE "comma-separated" merge my-app 1.0.0 1.0.0 1.0.0
+call :SBOM_CASE "comma-separated without release" image my-app 1.0.0
+set "SB_MODE=replace"
+call :SBOM_CASE "comma-separated replace" sbom my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE=bogus"
+call :SBOM_CASE "comma-separated invalid mode" invalid my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE="
+set "SB_EXTRA=--csv"
+call :SBOM_CASE "comma-separated csv" csv my-app 1.0.0 1.0.0 1.0.0
+set "SB_EXTRA=--force"
+call :SBOM_CASE "comma-separated --force" merge my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE=off"
+call :SBOM_CASE "comma-separated off --force" image my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE="
+set "SB_EXTRA="
+set "SB_ARGS="
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:SBOM_CASE
+:: %1 = message, %2 = merge, sbom, image, csv or invalid, %3 = repository, %4 = tag,
+:: %5 = release folder, %6 = version in SBOM
+:: SB_ARGS = scan target (default: testproject -a), SB_EXTRA = additional parameters,
+:: SB_MODE = CB_CONTAINER_SBOM_MODE
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+set "SBTMPDIR=%TEMP%\cbct-sb-%RANDOM%%RANDOM%"
+set "MOCKBIN=!SBTMPDIR!\bin"
+mkdir "!MOCKBIN!" >nul 2>nul
+if not "%~5"=="" (
+	mkdir "!SBTMPDIR!\releases\my\my-app\%~5\sbom" >nul 2>nul
+	echo {"metadata":{"component":{"name":"my-app","version":"%~6"}}}> "!SBTMPDIR!\releases\my\my-app\%~5\sbom\my-app.cdx.json"
+)
+if defined SB_SBOM_TIME powershell -NoProfile -Command "(Get-Item '!SBTMPDIR!\releases\my\my-app\%~5\sbom\my-app.cdx.json').LastWriteTime='!SB_SBOM_TIME!'"
+rem the mock docker prints prepared files, so no pipe escaping is needed
+set "SB_LINE=sbomimg12345|%~3|%~4|100MB|!SB_CREATED!"
+(echo !SB_LINE!)> "!MOCKBIN!\list.txt"
+(echo %~3:%~4)> "!MOCKBIN!\name.txt"
+(echo sbomimg12345)> "!MOCKBIN!\id.txt"
+(echo !SB_CREATED!)> "!MOCKBIN!\created.txt"
+(
+	echo @echo off
+	echo if not "%%~1"=="images" exit /b 0
+	echo set "F=list"
+	echo if "%%~3"=="{{.Repository}}:{{.Tag}}" set "F=name"
+	echo if "%%~3"=="{{.ID}}" set "F=id"
+	echo if "%%~3"=="{{.CreatedAt}}" set "F=created"
+	echo type "%%~dp0%%F%%.txt"
+	echo exit /b 0
+) > "!MOCKBIN!\docker.bat"
+copy "!MOCKBIN!\docker.bat" "!MOCKBIN!\nerdctl.bat" >nul 2>nul
+(
+	echo @echo off
+	echo set "SEV=LOW"
+	echo set "ID=CVE-I"
+	echo if "%%~1"=="sbom" set "SEV=CRITICAL"
+	echo if "%%~1"=="sbom" set "ID=CVE-S"
+	echo if "%%~1"=="sbom" if defined TRIVY_SBOM_FAIL exit /b 1
+	echo if not "%%~1"=="sbom" if defined TRIVY_IMAGE_FAIL exit /b 1
+	echo echo %%~1^>^> "!SBTMPDIR!\trivy.log"
+	echo echo {"Results":[{"Target":"Java","Vulnerabilities":[{"VulnerabilityID":"%%ID%%","PkgName":"a","InstalledVersion":"1","Severity":"%%SEV%%"},{"VulnerabilityID":"CVE-B","PkgName":"b","InstalledVersion":"2","Severity":"HIGH"}]}]}
+	echo exit /b 0
+) > "!MOCKBIN!\trivy.bat"
+(
+	echo @echo off
+	echo set "CB_TEMP=!SBTMPDIR!"
+	echo set "CB_CONTAINER_RELEASE_PATH=!SBTMPDIR!\releases"
+	echo set "CB_CONTAINER_SBOM_MODE=!SB_MODE!"
+	echo set "PATH=!MOCKBIN!;%%PATH%%"
+	if defined SB_ARGS (echo call "!CT!" --scan !SB_ARGS! !SB_EXTRA!) else (echo call "!CT!" --scan testproject -a !SB_EXTRA!)
+) > "!SBTMPDIR!\run.bat"
+set "OUT=!SBTMPDIR!\out.txt"
+rem the second run has to take the results from the cache
+cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2>&1
+cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2>&1
+set "SB_CALLS="
+if exist "!SBTMPDIR!\trivy.log" for /f "usebackq tokens=*" %%a in ("!SBTMPDIR!\trivy.log") do set "SB_CALLS=!SB_CALLS!%%a"
+set "SB_EXPECTED_CALLS=%~2"
+if "%~2"=="merge" set "SB_EXPECTED_CALLS=sbomimage"
+if "%~2"=="csv" set "SB_EXPECTED_CALLS=sbomimage"
+if "%~2"=="invalid" set "SB_EXPECTED_CALLS=none"
+if not defined SB_CALLS set "SB_CALLS=none"
+rem --force scans again on every run
+if not "!SB_EXTRA!"=="--force" call :ASSERT_EXIT_CODE "!SB_EXPECTED_CALLS!" "!SB_CALLS!" "%~1: scans !SB_EXPECTED_CALLS!, once"
+if "%~2"=="csv" (
+	call :ASSERT_OUTPUT_CONTAINS ";1;1;0;1;%~3:%~4" "!OUT!" "%~1: merged counts, tag not marked"
+	dir /b "!SBTMPDIR!\cb-container\*--trivy*" >nul 2>nul
+	call :ASSERT_EXIT_CODE "1" "!ERRORLEVEL!" "%~1: cache file names have a timestamp"
+)
+if "%~2"=="merge" (
+	call :ASSERT_OUTPUT_CONTAINS "1    1    0    1    %~3:%~4 [img+sbom]" "!OUT!" "%~1: merged counts, marked"
+	call :ASSERT_OUTPUT_CONTAINS "findings of both are counted once" "!OUT!" "%~1: note about the merge"
+)
+if "%~2"=="sbom" (
+	call :ASSERT_OUTPUT_CONTAINS "1    1    0    0    %~3:%~4 [sbom]" "!OUT!" "%~1: counts of SBOM, marked"
+	call :ASSERT_OUTPUT_CONTAINS "no OS packages. Full scan: cb-container --scan <image>" "!OUT!" "%~1: note about the coverage"
+)
+if "%~2"=="image" (
+	call :ASSERT_OUTPUT_CONTAINS "0    1    0    1    %~3:%~4" "!OUT!" "%~1: counts of image"
+	findstr /c:"sbom]" "!OUT!" >nul 2>nul
+	call :ASSERT_EXIT_CODE "1" "!ERRORLEVEL!" "%~1: not marked"
+)
+if "%~2"=="invalid" call :ASSERT_OUTPUT_CONTAINS "Invalid CB_CONTAINER_SBOM_MODE '!SB_MODE!'" "!OUT!" "%~1: rejected"
+if exist "!SBTMPDIR!" rmdir /s /q "!SBTMPDIR!" >nul 2>nul
 goto :eof
 
 

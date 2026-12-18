@@ -35,6 +35,10 @@ CB_CONTAINER_TEMP="$CB_TEMP/cb-container"
 _CB_REGISTRY_URL_ENV="${CB_REGISTRY_URL:-}"
 CB_REGISTRY_URL=""
 CB_REGISTRY_FLAG=false
+[ -z "$CB_CONTAINER_RELEASE_PATH" ] && CB_CONTAINER_RELEASE_PATH="$HOME/.gradle/common-gradle-build-releases"
+[ -z "$CB_CONTAINER_SBOM_MODE" ] && CB_CONTAINER_SBOM_MODE="merge"
+CB_SCAN_SBOM=""
+CB_SCAN_SBOM_ID=""
 
 
 #########################################################################
@@ -74,6 +78,12 @@ printUsage() {
 	echo "                             5- = from line 5 to end."
 	echo " -t, --tail                  Tail (follow) mode, used with -l/--log."
 	echo "     --scan <name|id>        Scan an image with trivy. Comma-separated for multiple."
+	echo "                             With -a or img1,img2, images of common-gradle-build are"
+	echo "                             scanned by their release SBOM and the results merged"
+	echo "                             (marked [img+sbom]). CB_CONTAINER_SBOM_MODE: merge"
+	echo "                             (default), replace (SBOM instead of image, marked"
+	echo "                             [sbom]) or off. The release path can be set via"
+	echo "                             CB_CONTAINER_RELEASE_PATH."
 	echo "     --registry <url>        Use a remote Docker Registry v2 instead of the local"
 	echo "                             runtime. Combines with --list or --scan. Can also be"
 	echo "                             set via CB_REGISTRY_URL env var. Requires"
@@ -654,8 +664,120 @@ showLogs() {
 
 
 #########################################################################
+# isSnapshotSbomCurrent — check that a snapshot SBOM describes the image.
+# All snapshot versions share one release folder, and it is only refreshed by
+# the gradle release task. So the version must match and the SBOM must not be
+# older than the image.
+# args: sbomFile name version imageCreated
+#########################################################################
+isSnapshotSbomCurrent() {
+	local sbom="$1" name="$2" version="$3" created="$4"
+	grep -qF -e "/${name}@${version}?" -e "/${name}@${version}\"" "$sbom" 2>/dev/null || return 1
+
+	# 2026-01-01 08:00:00 +0000 UTC -> drop the zone name, GNU date first, then BSD date
+	local createdSec sbomSec
+	created=$(echo "$created" | cut -d" " -f1-3)
+	createdSec=$(date -d "$created" "+%s" 2>/dev/null || date -j -f "%Y-%m-%d %H:%M:%S %z" "$created" "+%s" 2>/dev/null)
+	sbomSec=$(date -r "$sbom" "+%s" 2>/dev/null || stat -f "%m" "$sbom" 2>/dev/null)
+	[ -n "$createdSec" ] && [ -n "$sbomSec" ] && [ "$sbomSec" -ge "$createdSec" ]
+}
+
+
+#########################################################################
+# findReleaseSbom — print the common-gradle-build release SBOM of an image
+# Layout: <release path>/[<componentId>/]<name>/<version|snapshot>/sbom/<name>.cdx.json
+# args: repository tag imageCreated
+#########################################################################
+findReleaseSbom() {
+	local name="${1##*/}" tag="$2" created="$3"
+	[ -z "$name" ] || [ -z "$tag" ] || [ "$name" = "<none>" ] || [ "$tag" = "<none>" ] && return 1
+	[ -d "$CB_CONTAINER_RELEASE_PATH" ] || return 1
+
+	local folder="$tag"
+	echo "$tag" | grep -qi "snapshot" && folder="snapshot"
+
+	local dir sbom
+	for dir in "$CB_CONTAINER_RELEASE_PATH"/*/"$name/$folder/sbom" "$CB_CONTAINER_RELEASE_PATH/$name/$folder/sbom"; do
+		[ -d "$dir" ] || continue
+		sbom="$dir/$name.cdx.json"
+		if [ ! -s "$sbom" ]; then
+			# cyclonedxOutputName can be customized: accept another name if it is unambiguous
+			set -- "$dir"/*.cdx.json
+			[ $# -eq 1 ] && [ -s "$1" ] || continue
+			sbom="$1"
+		fi
+		[ "$folder" = "snapshot" ] && ! isSnapshotSbomCurrent "$sbom" "$name" "$tag" "$created" && continue
+		echo "$sbom"
+		return 0
+	done
+	return 1
+}
+
+
+#########################################################################
+# sbomCacheId — cache id of an SBOM based scan; separate from the image scan
+# and dependent on the SBOM content
+# args: sbomFile imageId
+#########################################################################
+sbomCacheId() {
+	echo "sbom$(cksum < "$1" | tr -d " \t")_$2"
+}
+
+
+#########################################################################
+# cachedScanJson — print the newest cached trivy json of a cache id
+# args: cacheId
+#########################################################################
+cachedScanJson() {
+	ls -1r "$CB_CONTAINER_TEMP/${1}"-*-trivy.json 2>/dev/null | head -n 1
+}
+
+
+#########################################################################
+# mergeScanCounts — print the vuln counts of two trivy json results; a
+# finding reported by both (same id, package and version) is counted once
+# output: total critical high medium low
+# args: json1 json2
+#########################################################################
+mergeScanCounts() {
+	[ -s "$1" ] && [ -s "$2" ] || return 1
+	awk '
+	function extractVal(line, key,    tmp) {
+		if (index(line, "\"" key "\"") == 0) return ""
+		tmp = line
+		sub(".*\"" key "\": *\"", "", tmp)
+		sub("\".*", "", tmp)
+		return tmp
+	}
+	BEGIN { c=0; h=0; m=0; l=0 }
+	FNR == 1 { vid=""; pkg=""; ver="" }
+	{
+		v = extractVal($0, "VulnerabilityID");  if (v != "") { vid = v; pkg = ""; ver = "" }
+		v = extractVal($0, "PkgName");          if (v != "") pkg = v
+		v = extractVal($0, "InstalledVersion"); if (v != "") ver = v
+		v = extractVal($0, "Severity")
+		if (v != "" && vid != "") {
+			key = vid "|" pkg "|" ver
+			if (!(key in seen)) {
+				seen[key] = 1
+				if (v=="CRITICAL") c++
+				else if (v=="HIGH") h++
+				else if (v=="MEDIUM") m++
+				else if (v=="LOW") l++
+			}
+			vid = ""
+		}
+	}
+	END { printf "%d %d %d %d %d\n", c+h+m+l, c, h, m, l }
+	' "$1" "$2"
+}
+
+
+#########################################################################
 # scanSingleImage — scan one image, output sorted rows to stdout
 # Returns data via stdout. Stores json and row data in temp files.
+# If CB_SCAN_SBOM is set, that SBOM is scanned instead of the image and the
+# result is cached as CB_SCAN_SBOM_ID.
 #########################################################################
 scanSingleImage() {
 	local input="$1"
@@ -693,6 +815,8 @@ scanSingleImage() {
 		fi
 		[ -z "$imageId" ] && imageId=$(echo "$resolvedImage" | sed 's|[/:@]|-|g')
 	fi
+
+	[ -n "$CB_SCAN_SBOM" ] && imageId="$CB_SCAN_SBOM_ID"
 
 	# get image creation timestamp for cache validation
 	local imageCreatedRaw
@@ -770,7 +894,14 @@ scanSingleImage() {
 	[ "$CB_CONTAINER_VERBOSE" = true ] && [ ! -f "$scanJson" ] && CB_SCAN_VERBOSE_PRE="${CB_SCAN_VERBOSE_PRE}${CB_LINEHEADER}trivy image --quiet --format json $resolvedImage\n"
 	[ "$CB_CONTAINER_VERBOSE" = true ] && [ -f "$scanJson" ] && CB_SCAN_VERBOSE_PRE="${CB_SCAN_VERBOSE_PRE}${CB_LINEHEADER}Using cached scan result for '$resolvedImage', reformatting.\n"
 	# scan only if json not already cached
-	if [ ! -f "$scanJson" ]; then
+	if [ ! -f "$scanJson" ] && [ -n "$CB_SCAN_SBOM" ]; then
+		trivy sbom --quiet --format json "$CB_SCAN_SBOM" < /dev/null > "$scanJson"
+		if [ ! -s "$scanJson" ]; then
+			rm -f "$scanJson" 2>/dev/null
+			echo "${CB_LINEHEADER}Trivy scan failed for '$CB_SCAN_SBOM'." >&2
+			return 1
+		fi
+	elif [ ! -f "$scanJson" ]; then
 		local trivyStderr
 		# try direct trivy image scan first (works for Docker daemon images)
 		trivyStderr=$(trivy image --quiet --format json "$resolvedImage" 2>&1 > "$scanJson")
@@ -1641,18 +1772,160 @@ printScanLine() {
 }
 
 #########################################################################
+# checkSbomMode — validate CB_CONTAINER_SBOM_MODE
+#########################################################################
+checkSbomMode() {
+	case "$CB_CONTAINER_SBOM_MODE" in
+		merge|replace|off) return 0 ;;
+	esac
+	echo "${CB_LINEHEADER}Invalid CB_CONTAINER_SBOM_MODE '$CB_CONTAINER_SBOM_MODE', use merge, replace or off." >&2
+	return 1
+}
+
+
+#########################################################################
+# scanCounts — print the vuln counts of an image, scan if not cached
+# args: repoTag cacheId imageCreated
+#########################################################################
+scanCounts() {
+	getVulnCounts "$2" "$3" 2>/dev/null && return 0
+	scanSingleImage "$1" >/dev/null 2>&1
+	# the result is fresh: read it also in case of --force
+	CB_CONTAINER_FORCE=false getVulnCounts "$2" "$3" 2>/dev/null
+}
+
+
+#########################################################################
+# scanImageCounts — vuln counts of an image for the summary table
+# Scans the release SBOM if there is one: merged with the image scan, or
+# instead of the image (replace). Without an SBOM, or if its scan fails, only
+# the image is scanned; if the image scan fails, the SBOM result is shown alone.
+# args: repository tag repoTag imageId imageCreated
+# sets: SCAN_COUNTS, SCAN_TAG_LABEL; SCAN_SBOM_MERGED / SCAN_SBOM_USED to true
+#########################################################################
+scanImageCounts() {
+	local repo="$1" tag="$2" repoTag="$3" imageId="$4" imgCreated="$5"
+	SCAN_COUNTS=""
+	SCAN_TAG_LABEL="$repoTag"
+	CB_SCAN_SBOM=""
+	[ "$CB_CONTAINER_SBOM_MODE" != off ] && CB_SCAN_SBOM=$(findReleaseSbom "$repo" "$tag" "$imgCreated")
+	if [ -n "$CB_SCAN_SBOM" ]; then
+		CB_SCAN_SBOM_ID=$(sbomCacheId "$CB_SCAN_SBOM" "$imageId")
+		local sbomCounts
+		sbomCounts=$(scanCounts "$repoTag" "$CB_SCAN_SBOM_ID" "$imgCreated")
+		CB_SCAN_SBOM=""
+		if [ -n "$sbomCounts" ]; then
+			if [ "$CB_CONTAINER_SBOM_MODE" = merge ] && [ -n "$(scanCounts "$repoTag" "$imageId" "$imgCreated")" ]; then
+				SCAN_COUNTS=$(mergeScanCounts "$(cachedScanJson "$imageId")" "$(cachedScanJson "$CB_SCAN_SBOM_ID")")
+				if [ -n "$SCAN_COUNTS" ]; then
+					SCAN_SBOM_MERGED=true
+					[ "$CB_CONTAINER_CSV" != true ] && SCAN_TAG_LABEL="$repoTag [img+sbom]"
+				fi
+			fi
+			if [ -z "$SCAN_COUNTS" ]; then
+				SCAN_COUNTS="$sbomCounts"
+				SCAN_SBOM_USED=true
+				[ "$CB_CONTAINER_CSV" != true ] && SCAN_TAG_LABEL="$repoTag [sbom]"
+			fi
+		fi
+	fi
+	[ -z "$SCAN_COUNTS" ] && SCAN_COUNTS=$(scanCounts "$repoTag" "$imageId" "$imgCreated")
+	return 0
+}
+
+
+#########################################################################
+# printImageScanRows — print the summary rows of an image, one per container
+# args: containerList imageId repository repoTag imageCreated counts tagLabel
+#########################################################################
+printImageScanRows() {
+	local containerList="$1" imageId="$2" repo="$3" repoTag="$4" imgCreated="$5" counts="$6" tagLabel="$7"
+	local shortId cc="-" hc="-" mc="-" lc="-"
+	shortId=$(printf "%.12s" "$imageId")
+	[ -n "$counts" ] && read -r _ cc hc mc lc <<< "$counts"
+
+	local matchLines=""
+	if [ -n "$containerList" ]; then
+		matchLines=$(echo "$containerList" | awk -F'|' -v rt="$repoTag" -v r="$repo" -v iid="$imageId" \
+			'function endsWith(s,e) { return substr(s,length(s)-length(e)+1)==e }
+			 $2==rt || $2==r || $2==iid || endsWith($2,"/"rt) || endsWith($2,"/"r) { print $0 }')
+	fi
+
+	if [ -n "$matchLines" ]; then
+		local first=true
+		echo "$matchLines" | while IFS='|' read -r cid cimage cstatus; do
+			printScanLine "$shortId" "$cid" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$tagLabel" "$first"
+			first=false
+		done
+	else
+		printScanLine "$shortId" "-" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$tagLabel" "true"
+	fi
+}
+
+
+#########################################################################
+# scanImageRows — scan the images of a list and print their summary rows
+# args: imageList (ID|Repository|Tag|CreatedAt per line)
+#########################################################################
+scanImageRows() {
+	local imageList="$1" scanStartSec
+	scanStartSec=$(date '+%s' 2>/dev/null)
+
+	local containerList
+	containerList=$("$CB_CONTAINER_RUNTIME" ps --format '{{.ID}}|{{.Image}}|{{.CreatedAt}}' 2>/dev/null)
+
+	SCAN_SBOM_USED=false
+	SCAN_SBOM_MERGED=false
+	while IFS='|' read -r imageId repo tag imgCreated; do
+		[ -z "$imageId" ] && continue
+		local repoTag="${repo}:${tag}"
+		[ "$repo" = "<none>" ] && repoTag="<none>"
+		scanImageCounts "$repo" "$tag" "$repoTag" "$imageId" "$imgCreated"
+		printImageScanRows "$containerList" "$imageId" "$repo" "$repoTag" "$imgCreated" "$SCAN_COUNTS" "$SCAN_TAG_LABEL"
+	done <<< "$imageList"
+
+	# duration
+	local scanEndSec scanDuration=""
+	scanEndSec=$(date '+%s' 2>/dev/null)
+	if [ -n "$scanStartSec" ] && [ -n "$scanEndSec" ]; then
+		local durationSec=$((scanEndSec - scanStartSec))
+		if [ "$durationSec" -lt 60 ]; then
+			scanDuration="${durationSec}s"
+		else
+			scanDuration="$((durationSec / 60))m $((durationSec % 60))s"
+		fi
+	fi
+	if [ "$CB_CONTAINER_CSV" != true ]; then
+		echo "$CB_LINE"
+		[ -n "$scanDuration" ] && echo "${CB_LINEHEADER}Scan completed [$scanDuration]"
+	fi
+	if [ "$SCAN_SBOM_MERGED" = true ]; then
+		local mergeNote="combine the image scan with their release SBOM; findings of both are counted once."
+		if [ "$CB_CONTAINER_CSV" = true ]; then
+			echo "${CB_LINEHEADER}Some images $mergeNote" >&2
+		else
+			echo "${CB_LINEHEADER}Images marked with [img+sbom] $mergeNote"
+		fi
+	fi
+	if [ "$SCAN_SBOM_USED" = true ]; then
+		local sbomNote="were scanned by their release SBOM only: application dependencies, no OS packages. Full scan: $PN --scan <image>"
+		if [ "$CB_CONTAINER_CSV" = true ]; then
+			echo "${CB_LINEHEADER}Some images $sbomNote" >&2
+		else
+			echo "${CB_LINEHEADER}Images marked with [sbom] $sbomNote"
+		fi
+	fi
+}
+
+
+#########################################################################
 # scanMultipleImages — scan comma-separated images, display list with VULN column
 #########################################################################
 scanMultipleImages() {
 	local input="$1"
 
+	checkSbomMode || return 1
 	detectTrivy || return 1
-
-	local scanStartSec
-	scanStartSec=$(date '+%s' 2>/dev/null)
-
-	local containerList
-	containerList=$("$CB_CONTAINER_RUNTIME" ps --format '{{.ID}}|{{.Image}}|{{.CreatedAt}}' 2>/dev/null)
 
 	# resolve each target to image data
 	local imageList=""
@@ -1681,65 +1954,7 @@ scanMultipleImages() {
 		return
 	fi
 
-	echo "$imageList" | while IFS='|' read -r imageId repo tag imgCreated; do
-		[ -z "$imageId" ] && continue
-		local repoTag="${repo}:${tag}"
-		[ "$repo" = "<none>" ] && repoTag="<none>"
-		local shortId
-		shortId=$(printf "%.12s" "$imageId")
-
-		# try cached counts, otherwise scan
-		local cc="-" hc="-" mc="-" lc="-"
-		local counts
-		counts=$(getVulnCounts "$imageId" "$imgCreated" 2>/dev/null)
-		if [ -z "$counts" ]; then
-			CB_SCAN_VERBOSE_PRE=""
-			CB_SCAN_VERBOSE_POST=""
-			scanSingleImage "$repoTag" >/dev/null 2>&1
-			counts=$(getVulnCounts "$imageId" "$imgCreated" 2>/dev/null)
-		fi
-		if [ -n "$counts" ]; then
-			read -r _ cc hc mc lc <<< "$counts"
-		fi
-
-		# find matching containers
-		local matchLines=""
-		if [ -n "$containerList" ]; then
-			matchLines=$(echo "$containerList" | awk -F'|' -v rt="$repoTag" -v r="$repo" -v iid="$imageId" \
-				'function endsWith(s,e) { return substr(s,length(s)-length(e)+1)==e }
-				 $2==rt || $2==r || $2==iid || endsWith($2,"/"rt) || endsWith($2,"/"r) { print $0 }')
-		fi
-
-		if [ -n "$matchLines" ]; then
-			local first=true
-			echo "$matchLines" | while IFS='|' read -r cid cimage cstatus; do
-				if [ "$first" = true ]; then
-					printScanLine "$shortId" "$cid" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$repoTag" "true"
-					first=false
-				else
-					printScanLine "$shortId" "$cid" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$repoTag" "false"
-				fi
-			done
-		else
-			printScanLine "$shortId" "-" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$repoTag" "true"
-		fi
-	done
-
-	# duration
-	local scanEndSec scanDuration=""
-	scanEndSec=$(date '+%s' 2>/dev/null)
-	if [ -n "$scanStartSec" ] && [ -n "$scanEndSec" ]; then
-		local durationSec=$((scanEndSec - scanStartSec))
-		if [ "$durationSec" -lt 60 ]; then
-			scanDuration="${durationSec}s"
-		else
-			scanDuration="$((durationSec / 60))m $((durationSec % 60))s"
-		fi
-	fi
-	if [ "$CB_CONTAINER_CSV" != true ]; then
-		echo "$CB_LINE"
-		[ -n "$scanDuration" ] && echo "${CB_LINEHEADER}Scan completed [$scanDuration]"
-	fi
+	scanImageRows "$imageList"
 }
 
 
@@ -1747,13 +1962,8 @@ scanMultipleImages() {
 # scanAllImages — scan all images, display list with VULN column
 #########################################################################
 scanAllImages() {
+	checkSbomMode || return 1
 	detectTrivy || return 1
-
-	local scanStartSec
-	scanStartSec=$(date '+%s' 2>/dev/null)
-
-	local containerList
-	containerList=$("$CB_CONTAINER_RUNTIME" ps --format '{{.ID}}|{{.Image}}|{{.CreatedAt}}' 2>/dev/null)
 
 	local imageList
 	imageList=$("$CB_CONTAINER_RUNTIME" images --format '{{.ID}}|{{.Repository}}|{{.Tag}}|{{.CreatedAt}}' 2>/dev/null | sort -t'|' -k2,3)
@@ -1774,63 +1984,7 @@ scanAllImages() {
 		return
 	fi
 
-	echo "$imageList" | while IFS='|' read -r imageId repo tag imgCreated; do
-		[ -z "$imageId" ] && continue
-		local repoTag="${repo}:${tag}"
-		[ "$repo" = "<none>" ] && repoTag="<none>"
-		local shortId
-		shortId=$(printf "%.12s" "$imageId")
-
-		local cc="-" hc="-" mc="-" lc="-"
-		local counts
-		counts=$(getVulnCounts "$imageId" "$imgCreated" 2>/dev/null)
-		if [ -z "$counts" ]; then
-			CB_SCAN_VERBOSE_PRE=""
-			CB_SCAN_VERBOSE_POST=""
-			scanSingleImage "$repoTag" >/dev/null 2>&1
-			counts=$(getVulnCounts "$imageId" "$imgCreated" 2>/dev/null)
-		fi
-		if [ -n "$counts" ]; then
-			read -r _ cc hc mc lc <<< "$counts"
-		fi
-
-		local matchLines=""
-		if [ -n "$containerList" ]; then
-			matchLines=$(echo "$containerList" | awk -F'|' -v rt="$repoTag" -v r="$repo" -v iid="$imageId" \
-				'function endsWith(s,e) { return substr(s,length(s)-length(e)+1)==e }
-				 $2==rt || $2==r || $2==iid || endsWith($2,"/"rt) || endsWith($2,"/"r) { print $0 }')
-		fi
-
-		if [ -n "$matchLines" ]; then
-			local first=true
-			echo "$matchLines" | while IFS='|' read -r cid cimage cstatus; do
-				if [ "$first" = true ]; then
-					printScanLine "$shortId" "$cid" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$repoTag" "true"
-					first=false
-				else
-					printScanLine "$shortId" "$cid" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$repoTag" "false"
-				fi
-			done
-		else
-			printScanLine "$shortId" "-" "$imgCreated" "$cc" "$hc" "$mc" "$lc" "$repoTag" "true"
-		fi
-	done
-
-	# duration
-	local scanEndSec scanDuration=""
-	scanEndSec=$(date '+%s' 2>/dev/null)
-	if [ -n "$scanStartSec" ] && [ -n "$scanEndSec" ]; then
-		local durationSec=$((scanEndSec - scanStartSec))
-		if [ "$durationSec" -lt 60 ]; then
-			scanDuration="${durationSec}s"
-		else
-			scanDuration="$((durationSec / 60))m $((durationSec % 60))s"
-		fi
-	fi
-	if [ "$CB_CONTAINER_CSV" != true ]; then
-		echo "$CB_LINE"
-		[ -n "$scanDuration" ] && echo "${CB_LINEHEADER}Scan completed [$scanDuration]"
-	fi
+	scanImageRows "$imageList"
 }
 
 

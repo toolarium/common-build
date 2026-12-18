@@ -26,7 +26,7 @@
 
 :: toolarium agentic-engineering: Claude Code user setup (rules, permissions, hooks);
 :: after extraction bin\agentic-setup.bat installs or updates it in %USERPROFILE%\.claude
-if not defined CB_AGENTIC_ENGINEERING_VERSION set "CB_AGENTIC_ENGINEERING_VERSION=0.4.0"
+if not defined CB_AGENTIC_ENGINEERING_VERSION set "CB_AGENTIC_ENGINEERING_VERSION=0.5.0"
 set "CB_PACKAGE_VERSION=%1"
 if .%CB_PACKAGE_VERSION%==. set "CB_PACKAGE_VERSION=%CB_AGENTIC_ENGINEERING_VERSION%"
 set "CB_PACKAGE_BASE_URL=https://github.com/toolarium/toolarium-agentic-engineering/releases/download/v%CB_PACKAGE_VERSION%"

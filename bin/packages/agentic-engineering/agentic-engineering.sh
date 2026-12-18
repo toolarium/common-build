@@ -25,7 +25,7 @@
 
 # toolarium agentic-engineering: Claude Code user setup (rules, permissions, hooks);
 # after extraction bin/agentic-setup.sh installs or updates it in ~/.claude
-[ -z "$CB_AGENTIC_ENGINEERING_VERSION" ] && CB_AGENTIC_ENGINEERING_VERSION=0.4.0
+[ -z "$CB_AGENTIC_ENGINEERING_VERSION" ] && CB_AGENTIC_ENGINEERING_VERSION=0.5.0
 CB_PACKAGE_VERSION=$1
 [ -z "$CB_PACKAGE_VERSION" ] && CB_PACKAGE_VERSION=$CB_AGENTIC_ENGINEERING_VERSION
 CB_PACKAGE_BASE_URL="https://github.com/toolarium/toolarium-agentic-engineering/releases/download/v$CB_PACKAGE_VERSION"
