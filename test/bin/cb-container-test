@@ -840,6 +840,10 @@ _sbomMockSetup() {
 	cat > "$tmpdir/bin/docker" <<EOM
 #!/usr/bin/env bash
 [ "\$1" = "images" ] || exit 0
+# a reference filter matches the repository, with or without tag
+for a in "\$@"; do
+	case "\$a" in reference=*) [ "\${a#reference=}" = "$repo" ] || [ "\${a#reference=}" = "$repo:$tag" ] || exit 0;; esac
+done
 fmt="\$3"
 fmt="\${fmt//\{\{.ID\}\}/sbomimg12345}"
 fmt="\${fmt//\{\{.Repository\}\}/$repo}"
@@ -852,10 +856,10 @@ EOM
 echo "$*" >> "$TRIVY_LOG"
 id=CVE-I sev=LOW
 if [ "$1" = "sbom" ]; then
-	[ -n "$TRIVY_SBOM_FAIL" ] && exit 1
+	[ -n "$TRIVY_SBOM_FAIL" ] && { echo "mock trivy sbom error" >&2; exit 1; }
 	id=CVE-S sev=CRITICAL
 else
-	[ -n "$TRIVY_IMAGE_FAIL" ] && exit 1
+	[ -n "$TRIVY_IMAGE_FAIL" ] && { echo "mock trivy image error" >&2; exit 1; }
 fi
 printf '{"Results":[{\n"Target": "Java",\n"Vulnerabilities":[{\n"VulnerabilityID": "%s",\n"PkgName": "a",\n"InstalledVersion": "1",\n"Severity": "%s"\n},{\n"VulnerabilityID": "CVE-B",\n"PkgName": "b",\n"InstalledVersion": "2",\n"Severity": "HIGH"\n}]}]}\n' "$id" "$sev"
 EOM
@@ -994,9 +998,97 @@ test_scan_multi_sbom() {
 	rm -rf "$tmpdir"
 }
 
+test_scan_json() {
+	echo "TEST: --json prints the rows of --csv as JSON array"
+	local tmpdir csv json errFile
+	tmpdir=$(mktemp -d)
+	errFile="$tmpdir/stderr.txt"
+	_sbomMockSetup "$tmpdir" my-app 1.0.0
+	_sbomCreate "$tmpdir" 1.0.0 1.0.0
+	csv=$(_sbomRun "$tmpdir" --scan my-app:1.0.0 --csv)
+	json=$(_sbomRun "$tmpdir" --scan my-app:1.0.0 --json)
+	assertContains '^\[{.*}\]$' "$json" "json: one array"
+	assertEquals "$(($(echo "$csv" | grep -c .) - 1))" "$(echo "$json" | grep -o '"CVE_ID":' | grep -c .)" "json: one object per csv row"
+	assertContains '{"CVE_ID":"CVE-S","SEVERITY":"CRITICAL","PACKAGE":"a","INSTALLED":"1","FIXED":"-","TARGET":"Java"}' "$json" "json: SBOM finding with the csv columns"
+	assertContains '"CVE_ID":"CVE-I"' "$json" "json: image finding"
+	assertEquals "1" "$(echo "$json" | grep -o '"CVE_ID":"CVE-B"' | grep -c .)" "json: finding of both listed once"
+	assertEquals "2" "$(grep -c . "$tmpdir/trivy.log")" "json: results of the csv run taken from cache"
+	assertEquals "$json" "$(_sbomRun "$tmpdir" --scan --json my-app:1.0.0)" "json before the image name: same result"
+	assertEquals "$csv" "$(_sbomRun "$tmpdir" --scan --csv my-app:1.0.0)" "csv before the image name: same result"
+	assertEquals "2" "$(grep -c . "$tmpdir/trivy.log")" "options before the image name: taken from cache"
+
+	json=$(_sbomRun "$tmpdir" --scan -a --json)
+	assertContains '"CRIT":"1","HIGH":"1","MED":"0","LOW":"1","TAG":"my-app:1.0.0"' "$json" "json -a: summary row of --csv"
+
+	CB_TEMP="$tmpdir" TRIVY_LOG="$tmpdir/trivy.log" TRIVY_IMAGE_FAIL=1 CB_CONTAINER_SBOM_MODE=off PATH="$tmpdir/bin:$PATH" \
+		"$CT" --scan my-app:1.0.0 --force --json > "$tmpdir/out.json" 2>"$errFile"
+	assertEquals "1" "$?" "json failed scan: exit code of the csv run"
+	assertEquals "[]" "$(cat "$tmpdir/out.json")" "json failed scan: empty array"
+
+	json=$(CB_TEMP="$tmpdir" PATH="$tmpdir/bin:$PATH" "$CT" --scan my-app:1.0.0 --json --csv 2>&1)
+	assertEquals "1" "$?" "json with --csv: exit code 1"
+	assertContains "can not be combined with --csv" "$json" "json with --csv: rejected"
+	json=$(CB_TEMP="$tmpdir" PATH="$tmpdir/bin:$PATH" "$CT" --json 2>&1)
+	assertEquals "1" "$?" "json without --list or --scan: exit code 1"
+	assertContains "only supported with --list or --scan" "$json" "json without --list or --scan: rejected"
+	rm -rf "$tmpdir"
+}
+
+test_scan_single_sbom() {
+	echo "TEST: --scan img lists the findings of the image and of its release SBOM, also as CSV"
+	local tmpdir output errFile
+	tmpdir=$(mktemp -d)
+	errFile="$tmpdir/stderr.txt"
+	_sbomMockSetup "$tmpdir" my-app 1.0.0
+	output=$(_sbomRun "$tmpdir" --scan my-app:1.0.0)
+	assertContains "CVE-I" "$output" "single without release: image finding"
+	assertNotContains "CVE-S" "$output" "single without release: no SBOM finding"
+	assertNotContains "release SBOM" "$output" "single without release: no note"
+	rm -rf "$tmpdir"
+
+	tmpdir=$(mktemp -d)
+	errFile="$tmpdir/stderr.txt"
+	_sbomMockSetup "$tmpdir" my-app 1.0.0
+	_sbomCreate "$tmpdir" 1.0.0 1.0.0
+	output=$(_sbomRun "$tmpdir" --scan my-app:1.0.0)
+	assertEquals "sbom image" "$(cut -d' ' -f1 "$tmpdir/trivy.log" | tr '\n' ' ' | sed 's/ $//')" "single: image and SBOM scanned"
+	assertContains "CVE-I" "$output" "single: image finding"
+	assertContains "CVE-S" "$output" "single: SBOM finding"
+	assertEquals "1" "$(echo "$output" | grep -c '^CVE-B ')" "single: finding of both listed once"
+	assertContains "Summary: 3 vulnerabilities (CRITICAL: 1, HIGH: 1, MEDIUM: 0, LOW: 1)" "$output" "single: summary counts the merged findings"
+	assertContains "findings of both are listed once" "$output" "single: note about the release SBOM"
+
+	CB_TEMP="$tmpdir" TRIVY_LOG="$tmpdir/trivy.log" CB_CONTAINER_RELEASE_PATH="$tmpdir/releases" PATH="$tmpdir/bin:$PATH" \
+		"$CT" --scan my-app:1.0.0 --csv > "$tmpdir/out.csv" 2>"$errFile"
+	output=$(cat "$tmpdir/out.csv")
+	assertEquals "2" "$(grep -c . "$tmpdir/trivy.log")" "single csv: results taken from cache"
+	assertContains "^CVE-S;CRITICAL;a;1;" "$output" "single csv: SBOM finding"
+	assertContains "^CVE-I;LOW;a;1;" "$output" "single csv: image finding"
+	assertEquals "1" "$(grep -c '^CVE-B;' "$tmpdir/out.csv")" "single csv: finding of both listed once"
+	assertNotContains "release SBOM" "$output" "single csv: no note in the rows"
+	assertContains "findings of both are listed once" "$(cat "$errFile")" "single csv: note on stderr"
+
+	output=$(SBOM_MODE=replace _sbomRun "$tmpdir" --scan my-app:1.0.0 --csv)
+	assertContains "^CVE-S;" "$output" "single replace: SBOM finding"
+	assertNotContains "CVE-I" "$output" "single replace: no image finding"
+	output=$(SBOM_MODE=replace _sbomRun "$tmpdir" --scan my-app:1.0.0)
+	assertContains "release SBOM .* only" "$output" "single replace: note about the coverage"
+
+	output=$(SBOM_MODE=off _sbomRun "$tmpdir" --scan my-app:1.0.0 --csv)
+	assertContains "^CVE-I;" "$output" "single off: image finding"
+	assertNotContains "CVE-S" "$output" "single off: no SBOM finding"
+
+	output=$(TRIVY_IMAGE_FAIL=1 _sbomRun "$tmpdir" --scan my-app:1.0.0 --force)
+	assertContains "CVE-S" "$output" "single failed image scan: SBOM finding"
+	assertNotContains "CVE-I" "$output" "single failed image scan: no image finding"
+	rm -rf "$tmpdir"
+}
+
 test_scan_all_sbom_selection
 test_scan_all_sbom_cache_and_fallback
 test_scan_multi_sbom
+test_scan_json
+test_scan_single_sbom
 
 #########################################################################
 # verbose / env tests (mock docker/nerdctl)

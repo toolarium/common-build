@@ -64,6 +64,7 @@ set "CB_CONTAINER_LIST_FILTER="
 set "CB_CONTAINER_WIDE=false"
 set "CB_CONTAINER_FORCE=false"
 set "CB_CONTAINER_CSV=false"
+set "CB_CONTAINER_JSON=false"
 set "CB_CONTAINER_VERBOSE=false"
 if not defined CB_REGISTRY_URL set "CB_REGISTRY_URL="
 set "CB_REGISTRY_URL_ENV=!CB_REGISTRY_URL!"
@@ -85,6 +86,9 @@ if not defined CB_CONTAINER_CONFIG_LOADED if exist ".cb-container" (
 		exit /b !ERRORLEVEL!
 	)
 )
+rem the parameters (with the config) and the script, for the --csv run of --json (shift also moves %0)
+set "CB_CONTAINER_ALL_ARGS=%*"
+set "CB_CONTAINER_SELF=%~f0"
 
 :PARSE_ARGS
 if "%~1"=="" goto PARSE_ARGS_END
@@ -107,6 +111,7 @@ if /I "%~1"=="--wide" (set "CB_CONTAINER_WIDE=true" & shift & goto PARSE_ARGS)
 if /I "%~1"=="-f" (set "CB_CONTAINER_FORCE=true" & shift & goto PARSE_ARGS)
 if /I "%~1"=="--force" (set "CB_CONTAINER_FORCE=true" & shift & goto PARSE_ARGS)
 if /I "%~1"=="--csv" (set "CB_CONTAINER_CSV=true" & shift & goto PARSE_ARGS)
+if /I "%~1"=="--json" (set "CB_CONTAINER_JSON=true" & shift & goto PARSE_ARGS)
 if /I "%~1"=="--verbose" (set "CB_CONTAINER_VERBOSE=true" & shift & goto PARSE_ARGS)
 if /I "%~1"=="-i" goto PARSE_ID_ARG
 if /I "%~1"=="--it" goto PARSE_ID_ARG
@@ -254,6 +259,32 @@ rem validate --registry was not used with an empty URL
 if "!CB_REGISTRY_FLAG!"=="true" if not defined CB_REGISTRY_URL (
 	echo %CB_LINEHEADER%--registry requires a URL or CB_REGISTRY_URL must be set.
 	endlocal & exit /b 1
+)
+
+rem --json: the rows of --csv as JSON array; run with --csv and convert the output
+if /I not "!CB_CONTAINER_JSON!"=="true" goto SKIP_JSON
+set "jsonError="
+if not defined CB_CONTAINER_SCAN_TARGET if /I not "!CB_CONTAINER_LIST!"=="true" set "jsonError=--json is only supported with --list or --scan."
+if /I "!CB_CONTAINER_CSV!"=="true" set "jsonError=--json can not be combined with --csv."
+if defined jsonError (
+	echo %CB_LINEHEADER%!jsonError!>&2
+	endlocal & exit /b 1
+)
+set "jsonArgs=!CB_CONTAINER_ALL_ARGS:--json=!"
+set "CB_CONTAINER_JSON_CSV=!CB_CONTAINER_TEMP!\cb-json-%RANDOM%%RANDOM%.csv"
+set "CB_CONTAINER_CONFIG_LOADED=true"
+call "!CB_CONTAINER_SELF!" !jsonArgs! --csv > "!CB_CONTAINER_JSON_CSV!"
+set "jsonExit=!ERRORLEVEL!"
+rem a line that does not match the header goes to stderr
+powershell -NoProfile -Command "$lines=@(Get-Content -LiteralPath $env:CB_CONTAINER_JSON_CSV | Where-Object { $_ -ne '' }); $rows=@(); if($lines.Count -gt 0){ $keys=$lines[0].Split(';'); foreach($l in @($lines | Select-Object -Skip 1)){ $v=$l.Split(';'); if($v.Count -ne $keys.Count){ [Console]::Error.WriteLine($l); continue }; $o=[ordered]@{}; for($i=0;$i -lt $keys.Count;$i++){ $o[$keys[$i]]=$v[$i] }; $rows+=,[PSCustomObject]$o } }; ConvertTo-Json -InputObject @($rows) -Compress"
+del /f /q "!CB_CONTAINER_JSON_CSV!" 2>nul
+endlocal & exit /b %jsonExit%
+:SKIP_JSON
+
+:: --scan followed by an option (e.g. --scan --csv my-app:1.0): the image name given later is the scan target
+if "!CB_CONTAINER_SCAN_TARGET!"=="auto" if defined CB_CONTAINER_START_IMAGE if not "!CB_CONTAINER_START_IMAGE!"=="auto" (
+	set "CB_CONTAINER_SCAN_TARGET=!CB_CONTAINER_START_IMAGE!"
+	set "CB_CONTAINER_START_IMAGE="
 )
 
 :: auto-detect project name from settings.gradle for commands without explicit target
@@ -464,6 +495,9 @@ echo  -f, --force                 Force scan, ignore cached results.
 echo      --csv                   Output as CSV (semicolon-separated). For single
 echo                              image scan: CVE-level rows. For --list/-l,
 echo                              --scan -a or --scan img1,img2: summary rows.
+echo                              Includes the release SBOM findings, see --scan.
+echo      --json                  Output as JSON: the rows of --csv as an array of
+echo                              objects, keyed by the CSV column names.
 echo      --verbose               Verbose output.
 echo  -i, --it [name^|id]          Connect to a running container. If not running,
 echo                              starts it interactively. Supports distro aliases.
@@ -482,12 +516,13 @@ echo                              10 = first 10 lines, 5-10 = lines 5 to 10,
 echo                              5- = from line 5 to end.
 echo  -t, --tail                  Tail (follow) mode, used with -l/--log.
 echo      --scan ^<name^|id^>        Scan an image with trivy. Comma-separated for multiple.
-echo                              With -a or img1,img2, images of common-gradle-build are
-echo                              scanned by their release SBOM and the results merged
-echo                              (marked [img+sbom]). CB_CONTAINER_SBOM_MODE: merge
-echo                              (default), replace (SBOM instead of image, marked
-echo                              [sbom]) or off. The release path can be set via
-echo                              CB_CONTAINER_RELEASE_PATH.
+echo                              If an image of common-gradle-build has a release SBOM,
+echo                              the SBOM is scanned as well (table, --csv, --json);
+echo                              a finding of both is listed once.
+echo                              With -a or img1,img2 the tag is marked [img+sbom].
+echo                              CB_CONTAINER_SBOM_MODE: merge (default), replace (SBOM
+echo                              instead of image, marked [sbom]) or off. The release
+echo                              path can be set via CB_CONTAINER_RELEASE_PATH.
 echo      --registry ^<url^>        Use a remote Docker Registry v2 instead of the local
 echo                              runtime. Combines with --list or --scan. Can also be
 echo                              set via CB_REGISTRY_URL env var. Requires
@@ -1677,6 +1712,42 @@ goto :eof
 
 
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:_INFO -look up a local image by reference or, as fallback, by image ID prefix:
+rem saImageId, saRepo, saTag, saCreated (empty if not found)
+rem in: scanLookupTarget
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:SCAN_IMAGE_LOOKUP
+set "saImageId="
+set "saRepo="
+set "saTag="
+set "saCreated="
+set "CB_LOOKUP_TMP=!CB_CONTAINER_TEMP!\cb-lookup-%RANDOM%%RANDOM%.tmp"
+call %CB_CONTAINER_RUNTIME% images --format "!CB_FMT_IMG!" --filter "reference=!scanLookupTarget!" > "!CB_LOOKUP_TMP!" 2>nul
+for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_LOOKUP_TMP!") do if not defined saImageId (
+	set "saImageId=%%a"
+	set "saRepo=%%b"
+	set "saTag=%%c"
+	set "saCreated=%%e"
+)
+if defined saImageId goto SCAN_IMAGE_LOOKUP_END
+call :STRLEN scanLookupTarget scanLookupTargetLen
+call %CB_CONTAINER_RUNTIME% images --format "!CB_FMT_IMG!" > "!CB_LOOKUP_TMP!" 2>nul
+for /f "usebackq tokens=1,2,3,4,5 delims=|" %%a in ("!CB_LOOKUP_TMP!") do if not defined saImageId (
+	set "scanLookupIdPrefix=%%a"
+	set "scanLookupIdPrefix=!scanLookupIdPrefix:~0,%scanLookupTargetLen%!"
+	if "!scanLookupIdPrefix!"=="!scanLookupTarget!" (
+		set "saImageId=%%a"
+		set "saRepo=%%b"
+		set "saTag=%%c"
+		set "saCreated=%%e"
+	)
+)
+:SCAN_IMAGE_LOOKUP_END
+del /f /q "!CB_LOOKUP_TMP!" 2>nul
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :_INFO -find the common-gradle-build release SBOM of the current image
 rem in: saRepo, saTag, saCreated  out: CB_SCAN_SBOM, CB_SCAN_SBOM_KEY (empty if none)
 rem layout: release-path\[componentId\]name\version-or-snapshot\sbom\name.cdx.json
@@ -1768,6 +1839,8 @@ if not "!scanTargetCheck!"=="!CB_CONTAINER_SCAN_TARGET!" (
 	call :SCAN_MULTIPLE_IMAGES
 	exit /b %ERRORLEVEL%
 )
+call :CHECK_SBOM_MODE
+if errorlevel 1 exit /b 1
 call :DETECT_TRIVY
 if errorlevel 1 exit /b 1
 rem get current timestamp and display time in a single powershell call
@@ -1785,6 +1858,25 @@ if not defined scanNow set "scanNow=%DATE% %TIME:~0,8%"
 rem capture start time from %TIME% for duration (no extra powershell call)
 set "scanStartTime=%TIME: =0%"
 set /a "scanStartSec=(1!scanStartTime:~0,2!-100)*3600+(1!scanStartTime:~3,2!-100)*60+(1!scanStartTime:~6,2!-100)" 2>nul
+rem find the release SBOM of the image (the image and the SBOM are scanned below)
+set "scanSbomFile="
+set "scanNote="
+if /I "!CB_CONTAINER_SBOM_MODE!"=="off" goto SCAN_SBOM_DONE
+set "CB_CONTAINER_START_IMAGE=!CB_CONTAINER_SCAN_TARGET!"
+call :TRIM CB_CONTAINER_START_IMAGE
+call :RESOLVE_IMAGE
+set "scanLookupTarget=!CB_CONTAINER_RESOLVED_IMAGE!"
+if not defined scanLookupTarget set "scanLookupTarget=!CB_CONTAINER_START_IMAGE!"
+call :SCAN_IMAGE_LOOKUP
+if not defined saImageId goto SCAN_SBOM_DONE
+set "saRepoTag=!saRepo!:!saTag!"
+if "!saRepo!"=="<none>" set "saRepoTag=!saImageId!"
+if "!saTag!"=="<none>" set "saRepoTag=!saImageId!"
+set "CB_SCAN_SBOM="
+call :FIND_RELEASE_SBOM
+set "scanSbomFile=!CB_SCAN_SBOM!"
+set "CB_SCAN_SBOM="
+:SCAN_SBOM_DONE
 rem scan each comma-separated target first, collect all rows
 set "scanAllRows=!CB_CONTAINER_TEMP!\cb-scan-all-%RANDOM%%RANDOM%.tmp"
 set "scanVerbosePre=!CB_CONTAINER_TEMP!\cb-scan-vpre-%RANDOM%%RANDOM%.tmp"
@@ -1794,6 +1886,36 @@ type nul > "!scanVerbosePre!"
 type nul > "!scanVerbosePost!"
 set "scanTargets=!CB_CONTAINER_SCAN_TARGET!"
 set "scanFailed="
+if not defined scanSbomFile goto SCAN_LOOP
+rem with a release SBOM: the rows of the SBOM scan follow the rows of the image scan; a row of
+rem the SBOM with the id, package and version of an image row is skipped
+set "scanImageRows=!scanAllRows!"
+set "scanSbomRows=!CB_CONTAINER_TEMP!\cb-scan-sbom-%RANDOM%%RANDOM%.tmp"
+type nul > "!scanSbomRows!"
+set "scanAllRows=!scanSbomRows!"
+set "CB_SCAN_SBOM=!scanSbomFile!"
+set "saCacheId=!CB_SCAN_SBOM_KEY!_!saImageId!"
+set "CB_SCAN_CURRENT=!saRepoTag!"
+set "scanSbomOk="
+call :SCAN_SINGLE_IMAGE
+if not errorlevel 1 set "scanSbomOk=true"
+set "CB_SCAN_SBOM="
+set "scanAllRows=!scanImageRows!"
+set "scanImageOk="
+if defined scanSbomOk if /I "!CB_CONTAINER_SBOM_MODE!"=="replace" goto SCAN_SBOM_APPEND
+set "CB_SCAN_CURRENT=!saRepoTag!"
+call :SCAN_SINGLE_IMAGE
+if not errorlevel 1 set "scanImageOk=true"
+:SCAN_SBOM_APPEND
+if not exist "!scanAllRows!" type nul > "!scanAllRows!"
+if defined scanSbomOk powershell -NoProfile -Command "$csv=$env:CB_CONTAINER_CSV -eq 'true'; function k($l){ if($csv){$f=$l.Split(';')}else{$f=-split $l}; $f[0]+'|'+$f[2]+'|'+$f[3] }; $seen=@{}; foreach($l in @(Get-Content -LiteralPath $env:scanImageRows)){ if($l -and -not $l.StartsWith(' ')){$seen[(k $l)]=1} }; $skip=$false; foreach($l in @(Get-Content -LiteralPath $env:scanSbomRows)){ if(-not $l){continue}; if($l.StartsWith(' ')){ if(-not $skip){$l}; continue }; $skip=$seen.ContainsKey((k $l)); if(-not $skip){$l} }" >> "!scanAllRows!"
+del /f /q "!scanSbomRows!" 2>nul
+if not exist "!scanVerbosePre!" type nul > "!scanVerbosePre!"
+if not exist "!scanVerbosePost!" type nul > "!scanVerbosePost!"
+if defined scanSbomOk if defined scanImageOk set "scanNote=Scanned the image and its release SBOM !scanSbomFile!; findings of both are listed once."
+if defined scanSbomOk if not defined scanImageOk set "scanNote=Scanned the release SBOM !scanSbomFile! only: application dependencies, no OS packages."
+if not defined scanSbomOk if not defined scanImageOk set "scanFailed=true"
+goto SCAN_SUMMARY
 :SCAN_LOOP
 if not defined scanTargets goto SCAN_SUMMARY
 for /f "tokens=1* delims=," %%a in ("!scanTargets!") do (
@@ -1819,6 +1941,7 @@ if /I "!CB_CONTAINER_CSV!"=="true" (
 	echo CVE_ID;SEVERITY;PACKAGE;INSTALLED;FIXED;TARGET
 	if exist "!scanAllRows!" for /f "usebackq" %%a in ("!scanAllRows!") do set "hasRows=1"
 	if defined hasRows type "!scanAllRows!"
+	if defined scanNote echo %CB_LINEHEADER%!scanNote!>&2
 	del /f /q "!scanAllRows!" "!scanVerbosePre!" "!scanVerbosePost!" 2>nul
 	exit /b 0
 )
@@ -1877,6 +2000,7 @@ if !scanTotal! GTR 0 (
 	echo Summary: 0 vulnerabilities [!scanDuration!]
 )
 echo !scanLine!
+if defined scanNote echo %CB_LINEHEADER%!scanNote!
 rem print verbose post-messages
 if /I "!CB_CONTAINER_VERBOSE!"=="true" type "!scanVerbosePost!" 2>nul
 del /f /q "!scanAllRows!" 2>nul
@@ -1898,7 +2022,7 @@ if not defined CB_CONTAINER_RESOLVED_IMAGE (
 	)
 )
 if not defined CB_CONTAINER_RESOLVED_IMAGE (
-	echo %CB_LINEHEADER%Image '!CB_SCAN_CURRENT!' not found.
+	echo %CB_LINEHEADER%Image '!CB_SCAN_CURRENT!' not found.>&2
 	exit /b 1
 )
 rem resolve image ID — pull first if image not in local store
@@ -2010,28 +2134,37 @@ if "!scanCacheValid!"=="true" if exist "!scanRows!" (
 )
 if not defined CB_SCAN_SBOM if /I "!CB_CONTAINER_VERBOSE!"=="true" if not exist "!scanJson!" echo %CB_LINEHEADER%trivy image --quiet --format json !CB_CONTAINER_RESOLVED_IMAGE! >> "!scanVerbosePre!"
 if /I "!CB_CONTAINER_VERBOSE!"=="true" if exist "!scanJson!" echo %CB_LINEHEADER%Using cached scan result for '!CB_CONTAINER_RESOLVED_IMAGE!', reformatting. >> "!scanVerbosePre!"
-rem scan only if json not already cached (the redirect creates the file, so an SBOM scan skips the image scan)
-if defined CB_SCAN_SBOM if not exist "!scanJson!" call trivy sbom --quiet --format json "!CB_SCAN_SBOM!" 2>"!scanJson!.err" > "!scanJson!"
-if not exist "!scanJson!" call trivy image --quiet --format json !CB_CONTAINER_RESOLVED_IMAGE! 2>"!scanJson!.err" > "!scanJson!"
+rem scan only if json not already cached; trivy writes to a temporary file, so an aborted
+rem or failed scan never ends up in the cache (an SBOM scan skips the image scan)
+set "scanJsonOut=!scanJson!"
+if exist "!scanJson!" goto SCAN_SINGLE_RESULT
+set "scanJsonOut=!scanJson!.tmp"
+if defined CB_SCAN_SBOM (call trivy sbom --quiet --format json "!CB_SCAN_SBOM!" 2>"!scanJson!.err" > "!scanJsonOut!") else (call trivy image --quiet --format json !CB_CONTAINER_RESOLVED_IMAGE! 2>"!scanJson!.err" > "!scanJsonOut!")
+:SCAN_SINGLE_RESULT
 set "scanJsonHasContent="
-if exist "!scanJson!" for /f "usebackq" %%a in ("!scanJson!") do set "scanJsonHasContent=1"
+if exist "!scanJsonOut!" for /f "usebackq" %%a in ("!scanJsonOut!") do set "scanJsonHasContent=1"
 if not defined scanJsonHasContent if not defined CB_SCAN_SBOM (
 	rem direct trivy scan failed - fall back to runtime save (handles nerdctl/containerd images)
-	del /f /q "!scanJson!" 2>nul
+	del /f /q "!scanJsonOut!" 2>nul
+	set "scanJsonOut=!scanJson!.tmp"
 	echo %CB_LINEHEADER%Saving '!CB_CONTAINER_RESOLVED_IMAGE!' via '!CB_CONTAINER_RUNTIME! save' for trivy scan ^(this may take a while^)...
 	set "trivySaveTar=!CB_CONTAINER_TEMP!\!scanImageId!-save.tar"
 	call !CB_CONTAINER_RUNTIME! save !CB_CONTAINER_RESOLVED_IMAGE! -o "!trivySaveTar!" 2>nul
 	set "trivySaveOk="
 	if exist "!trivySaveTar!" for /f "usebackq" %%a in ("!trivySaveTar!") do set "trivySaveOk=1"
 	if defined trivySaveOk (
-		trivy image --quiet --format json --input "!trivySaveTar!" 2>"!scanJson!.err" > "!scanJson!"
+		trivy image --quiet --format json --input "!trivySaveTar!" 2>"!scanJson!.err" > "!scanJsonOut!"
 	)
 	del /f /q "!trivySaveTar!" 2>nul
 	set "scanJsonHasContent="
-	if exist "!scanJson!" for /f "usebackq" %%a in ("!scanJson!") do set "scanJsonHasContent=1"
+	if exist "!scanJsonOut!" for /f "usebackq" %%a in ("!scanJsonOut!") do set "scanJsonHasContent=1"
+)
+if defined scanJsonHasContent if not "!scanJsonOut!"=="!scanJson!" (
+	move /y "!scanJsonOut!" "!scanJson!" >nul 2>nul
+	if not exist "!scanJson!" set "scanJsonHasContent="
 )
 if not defined scanJsonHasContent (
-	del /f /q "!scanJson!" 2>nul
+	del /f /q "!scanJsonOut!" 2>nul
 	rem a failed SBOM scan is not reported, the caller scans the image instead
 	if not defined CB_SCAN_SBOM echo %CB_LINEHEADER%Trivy scan failed for '!CB_CONTAINER_RESOLVED_IMAGE!'.
 	if not defined CB_SCAN_SBOM if exist "!scanJson!.err" type "!scanJson!.err"
@@ -2393,10 +2526,15 @@ if not exist "!scanJson!" (
 	if /I "!CB_CONTAINER_VERBOSE!"=="true" echo %CB_LINEHEADER%Scanning remote image '!scanRemoteInput!' via trivy (this may take several minutes for large images)...
 	if /I "!CB_CONTAINER_VERBOSE!"=="true" echo %CB_LINEHEADER%trivy image --quiet --format json --timeout !trivyTimeout! "!remoteRef!"
 	set "DOCKER_CONFIG=!trivyDockerDir!"
-	trivy image --quiet --format json --timeout "!trivyTimeout!" "!remoteRef!" 2>"!scanJson!.err" > "!scanJson!"
+	trivy image --quiet --format json --timeout "!trivyTimeout!" "!remoteRef!" 2>"!scanJson!.err" > "!scanJson!.tmp"
 	set "DOCKER_CONFIG="
 	rd /s /q "!trivyDockerDir!" 2>nul
 )
+rem trivy writes to a temporary file, so an aborted or failed scan never ends up in the cache
+set "scanJsonTmpOk="
+if exist "!scanJson!.tmp" for /f "usebackq" %%a in ("!scanJson!.tmp") do set "scanJsonTmpOk=1"
+if defined scanJsonTmpOk move /y "!scanJson!.tmp" "!scanJson!" >nul 2>nul
+del /f /q "!scanJson!.tmp" 2>nul
 set "scanJsonHasContent="
 if exist "!scanJson!" for /f "usebackq" %%a in ("!scanJson!") do set "scanJsonHasContent=1"
 if not defined scanJsonHasContent (

@@ -1115,6 +1115,45 @@ call :SBOM_CASE "comma-separated off --force" image my-app 1.0.0 1.0.0 1.0.0
 set "SB_MODE="
 set "SB_EXTRA="
 set "SB_ARGS="
+
+echo TEST: --json prints the rows of --csv as JSON array
+set "SB_ARGS=my-app:1.0.0"
+set "SB_EXTRA=--json"
+call :SBOM_CASE "json" jsonsingle my-app 1.0.0 1.0.0 1.0.0
+set "SB_ARGS="
+call :SBOM_CASE "json -a" jsonsummary my-app 1.0.0 1.0.0 1.0.0
+set "SB_ARGS=my-app:1.0.0"
+set "SB_EXTRA=--json --csv"
+set "SB_ERROR=can not be combined with --csv"
+call :SBOM_CASE "json with --csv" jsonerror my-app 1.0.0
+set "SB_ERROR="
+set "SB_EXTRA="
+set "SB_ARGS=--json my-app:1.0.0"
+call :SBOM_CASE "json before the image name" jsonsingle my-app 1.0.0 1.0.0 1.0.0
+set "SB_ARGS=--csv my-app:1.0.0"
+call :SBOM_CASE "csv before the image name" single my-app 1.0.0 1.0.0 1.0.0
+set "SB_EXTRA="
+set "SB_ARGS="
+set "SB_ERROR="
+
+echo TEST: --scan img lists the findings of the image and of its release SBOM, also as CSV
+set "SB_ARGS=my-app:1.0.0"
+call :SBOM_CASE "single" single my-app 1.0.0 1.0.0 1.0.0
+call :SBOM_CASE "single without release" singleimage my-app 1.0.0
+set "SB_EXTRA=--csv"
+call :SBOM_CASE "single csv" single my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE=replace"
+call :SBOM_CASE "single csv replace" singlesbom my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE=off"
+call :SBOM_CASE "single csv off" singleimage my-app 1.0.0 1.0.0 1.0.0
+set "SB_MODE="
+set "SB_EXTRA="
+set "SB_ARGS="
+set "OUT=%TEMP%\cbct-json-%RANDOM%.txt"
+call "%CT%" --json > "!OUT!" 2>&1
+call :ASSERT_EXIT_CODE "1" "!ERRORLEVEL!" "json without --list or --scan: exit code 1"
+call :ASSERT_OUTPUT_CONTAINS "only supported with --list or --scan" "!OUT!" "json without --list or --scan: rejected"
+del /f /q "!OUT!" 2>nul
 goto :eof
 
 
@@ -1142,11 +1181,21 @@ set "SB_LINE=sbomimg12345|%~3|%~4|100MB|!SB_CREATED!"
 (
 	echo @echo off
 	echo if not "%%~1"=="images" exit /b 0
+	echo set "FMT=%%~3"
+	echo set "D=%%~dp0"
+	echo rem a reference filter matches the repository, with or without tag
+	echo :args
+	echo if "%%~1"=="" goto list
+	echo set "X=%%~1"
+	echo if "%%X:~0,10%%"=="reference=" if not "%%X%%"=="reference=%~3" if not "%%X%%"=="reference=%~3:%~4" exit /b 0
+	echo shift
+	echo goto args
+	echo :list
 	echo set "F=list"
-	echo if "%%~3"=="{{.Repository}}:{{.Tag}}" set "F=name"
-	echo if "%%~3"=="{{.ID}}" set "F=id"
-	echo if "%%~3"=="{{.CreatedAt}}" set "F=created"
-	echo type "%%~dp0%%F%%.txt"
+	echo if "%%FMT%%"=="{{.Repository}}:{{.Tag}}" set "F=name"
+	echo if "%%FMT%%"=="{{.ID}}" set "F=id"
+	echo if "%%FMT%%"=="{{.CreatedAt}}" set "F=created"
+	echo type "%%D%%%%F%%.txt"
 	echo exit /b 0
 ) > "!MOCKBIN!\docker.bat"
 copy "!MOCKBIN!\docker.bat" "!MOCKBIN!\nerdctl.bat" >nul 2>nul
@@ -1157,6 +1206,7 @@ copy "!MOCKBIN!\docker.bat" "!MOCKBIN!\nerdctl.bat" >nul 2>nul
 	echo if "%%~1"=="sbom" set "SEV=CRITICAL"
 	echo if "%%~1"=="sbom" set "ID=CVE-S"
 	echo if "%%~1"=="sbom" if defined TRIVY_SBOM_FAIL exit /b 1
+	echo if not "%%~1"=="sbom" if defined TRIVY_IMAGE_FAIL echo mock trivy image error 1^>^&2
 	echo if not "%%~1"=="sbom" if defined TRIVY_IMAGE_FAIL exit /b 1
 	echo echo %%~1^>^> "!SBTMPDIR!\trivy.log"
 	echo echo {"Results":[{"Target":"Java","Vulnerabilities":[{"VulnerabilityID":"%%ID%%","PkgName":"a","InstalledVersion":"1","Severity":"%%SEV%%"},{"VulnerabilityID":"CVE-B","PkgName":"b","InstalledVersion":"2","Severity":"HIGH"}]}]}
@@ -1169,17 +1219,32 @@ copy "!MOCKBIN!\docker.bat" "!MOCKBIN!\nerdctl.bat" >nul 2>nul
 	echo set "CB_CONTAINER_SBOM_MODE=!SB_MODE!"
 	echo set "PATH=!MOCKBIN!;%%PATH%%"
 	if defined SB_ARGS (echo call "!CT!" --scan !SB_ARGS! !SB_EXTRA!) else (echo call "!CT!" --scan testproject -a !SB_EXTRA!)
+	echo exit /b %%ERRORLEVEL%%
 ) > "!SBTMPDIR!\run.bat"
 set "OUT=!SBTMPDIR!\out.txt"
-rem the second run has to take the results from the cache
-cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2>&1
-cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2>&1
+set "ERR=!SBTMPDIR!\err.txt"
+set "SB_KIND=%~2"
+rem the second run has to take the results from the cache; json keeps stdout and stderr apart
+if not "!SB_KIND:~0,4!"=="json" (
+	cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2>&1
+	cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2>&1
+) else (
+	cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2> "!ERR!"
+	cmd /c "!SBTMPDIR!\run.bat" > "!OUT!" 2> "!ERR!"
+)
+set "SB_EXIT=!ERRORLEVEL!"
 set "SB_CALLS="
 if exist "!SBTMPDIR!\trivy.log" for /f "usebackq tokens=*" %%a in ("!SBTMPDIR!\trivy.log") do set "SB_CALLS=!SB_CALLS!%%a"
 set "SB_EXPECTED_CALLS=%~2"
 if "%~2"=="merge" set "SB_EXPECTED_CALLS=sbomimage"
 if "%~2"=="csv" set "SB_EXPECTED_CALLS=sbomimage"
 if "%~2"=="invalid" set "SB_EXPECTED_CALLS=none"
+if "%~2"=="jsonsingle" set "SB_EXPECTED_CALLS=sbomimage"
+if "%~2"=="jsonsummary" set "SB_EXPECTED_CALLS=sbomimage"
+if "%~2"=="jsonerror" set "SB_EXPECTED_CALLS=none"
+if "%~2"=="single" set "SB_EXPECTED_CALLS=sbomimage"
+if "%~2"=="singleimage" set "SB_EXPECTED_CALLS=image"
+if "%~2"=="singlesbom" set "SB_EXPECTED_CALLS=sbom"
 if not defined SB_CALLS set "SB_CALLS=none"
 rem --force scans again on every run
 if not "!SB_EXTRA!"=="--force" call :ASSERT_EXIT_CODE "!SB_EXPECTED_CALLS!" "!SB_CALLS!" "%~1: scans !SB_EXPECTED_CALLS!, once"
@@ -1202,7 +1267,49 @@ if "%~2"=="image" (
 	call :ASSERT_EXIT_CODE "1" "!ERRORLEVEL!" "%~1: not marked"
 )
 if "%~2"=="invalid" call :ASSERT_OUTPUT_CONTAINS "Invalid CB_CONTAINER_SBOM_MODE '!SB_MODE!'" "!OUT!" "%~1: rejected"
+if "!SB_KIND:~0,6!"=="single" call :SBOM_SINGLE_CHECK "%~1" "%~2"
+if not "!SB_KIND:~0,4!"=="json" goto SBOM_CASE_END
+if "%~2"=="jsonerror" (
+	call :ASSERT_EXIT_CODE "1" "!SB_EXIT!" "%~1: exit code 1"
+	call :ASSERT_OUTPUT_CONTAINS "!SB_ERROR!" "!ERR!" "%~1: rejected"
+	goto SBOM_CASE_END
+)
+rem json: the rows of --csv as array of objects, keyed by the csv column names
+call :ASSERT_EXIT_CODE "0" "!SB_EXIT!" "%~1: exit code 0"
+set "SB_JSON_FILE=!OUT!"
+powershell -NoProfile -Command "try { $j = @((Get-Content -LiteralPath $env:SB_JSON_FILE -Raw | ConvertFrom-Json) | ForEach-Object { $_ }); if ($env:SB_KIND -eq 'jsonsingle') { if ($j.Count -ne 3) { exit 2 }; if (@($j | Where-Object { $_.CVE_ID -eq 'CVE-B' }).Count -ne 1) { exit 3 }; if (-not @($j | Where-Object { $_.CVE_ID -eq 'CVE-S' -and $_.SEVERITY -eq 'CRITICAL' -and $_.PACKAGE -eq 'a' -and $_.INSTALLED -eq '1' })) { exit 4 }; if (-not @($j | Where-Object { $_.CVE_ID -eq 'CVE-I' })) { exit 5 } } else { if ($j.Count -ne 1 -or $j[0].TAG -ne 'my-app:1.0.0' -or $j[0].CRIT -ne '1' -or $j[0].HIGH -ne '1' -or $j[0].LOW -ne '1') { exit 6 } }; exit 0 } catch { exit 1 }" >nul 2>nul
+call :ASSERT_EXIT_CODE "0" "!ERRORLEVEL!" "%~1: the csv rows as json"
+:SBOM_CASE_END
 if exist "!SBTMPDIR!" rmdir /s /q "!SBTMPDIR!" >nul 2>nul
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:SBOM_SINGLE_CHECK
+:: %1 = message, %2 = single (image and SBOM), singleimage or singlesbom; in: OUT
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+if "%~2"=="singlesbom" (
+	findstr /c:"CVE-I" "!OUT!" >nul 2>nul
+	call :ASSERT_EXIT_CODE "1" "!ERRORLEVEL!" "%~1: no image finding"
+	call :ASSERT_OUTPUT_CONTAINS "only: application dependencies" "!OUT!" "%~1: note about the coverage"
+) else (
+	call :ASSERT_OUTPUT_CONTAINS "CVE-I" "!OUT!" "%~1: image finding"
+)
+if "%~2"=="singleimage" (
+	findstr /c:"CVE-S" "!OUT!" >nul 2>nul
+	call :ASSERT_EXIT_CODE "1" "!ERRORLEVEL!" "%~1: no SBOM finding"
+	findstr /c:"release SBOM" "!OUT!" >nul 2>nul
+	call :ASSERT_EXIT_CODE "1" "!ERRORLEVEL!" "%~1: no note"
+) else (
+	call :ASSERT_OUTPUT_CONTAINS "CVE-S" "!OUT!" "%~1: SBOM finding"
+)
+if not "%~2"=="single" goto :eof
+call :ASSERT_OUTPUT_CONTAINS "findings of both are listed once" "!OUT!" "%~1: note about the release SBOM"
+set "SB_COUNT=0"
+for /f "usebackq delims=" %%c in (`findstr /b /c:"CVE-B" "!OUT!"`) do set /a SB_COUNT+=1
+call :ASSERT_EXIT_CODE "1" "!SB_COUNT!" "%~1: finding of both listed once"
+set "SB_ALL_ARGS=!SB_ARGS! !SB_EXTRA!"
+if "!SB_ALL_ARGS:--csv=!"=="!SB_ALL_ARGS!" (call :ASSERT_OUTPUT_CONTAINS "Summary: 3 vulnerabilities" "!OUT!" "%~1: summary counts the merged findings") else (call :ASSERT_OUTPUT_CONTAINS "CVE_ID;SEVERITY;PACKAGE" "!OUT!" "%~1: csv header")
 goto :eof
 
 

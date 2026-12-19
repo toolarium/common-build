@@ -60,6 +60,9 @@ printUsage() {
 	echo "     --csv                   Output as CSV (semicolon-separated). For single"
 	echo "                             image scan: CVE-level rows. For --list/-l,"
 	echo "                             --scan -a or --scan img1,img2: summary rows."
+	echo "                             Includes the release SBOM findings, see --scan."
+	echo "     --json                  Output as JSON: the rows of --csv as an array of"
+	echo "                             objects, keyed by the CSV column names."
 	echo "     --verbose               Verbose output."
 	echo " -i, --it [name|id]          Connect to a running container. If not running,"
 	echo "                             starts it interactively. Supports distro aliases."
@@ -78,12 +81,13 @@ printUsage() {
 	echo "                             5- = from line 5 to end."
 	echo " -t, --tail                  Tail (follow) mode, used with -l/--log."
 	echo "     --scan <name|id>        Scan an image with trivy. Comma-separated for multiple."
-	echo "                             With -a or img1,img2, images of common-gradle-build are"
-	echo "                             scanned by their release SBOM and the results merged"
-	echo "                             (marked [img+sbom]). CB_CONTAINER_SBOM_MODE: merge"
-	echo "                             (default), replace (SBOM instead of image, marked"
-	echo "                             [sbom]) or off. The release path can be set via"
-	echo "                             CB_CONTAINER_RELEASE_PATH."
+	echo "                             If an image of common-gradle-build has a release SBOM,"
+	echo "                             the SBOM is scanned as well (table, --csv, --json);"
+	echo "                             a finding of both is listed once."
+	echo "                             With -a or img1,img2 the tag is marked [img+sbom]."
+	echo "                             CB_CONTAINER_SBOM_MODE: merge (default), replace (SBOM"
+	echo "                             instead of image, marked [sbom]) or off. The release"
+	echo "                             path can be set via CB_CONTAINER_RELEASE_PATH."
 	echo "     --registry <url>        Use a remote Docker Registry v2 instead of the local"
 	echo "                             runtime. Combines with --list or --scan. Can also be"
 	echo "                             set via CB_REGISTRY_URL env var. Requires"
@@ -893,34 +897,36 @@ scanSingleImage() {
 
 	[ "$CB_CONTAINER_VERBOSE" = true ] && [ ! -f "$scanJson" ] && CB_SCAN_VERBOSE_PRE="${CB_SCAN_VERBOSE_PRE}${CB_LINEHEADER}trivy image --quiet --format json $resolvedImage\n"
 	[ "$CB_CONTAINER_VERBOSE" = true ] && [ -f "$scanJson" ] && CB_SCAN_VERBOSE_PRE="${CB_SCAN_VERBOSE_PRE}${CB_LINEHEADER}Using cached scan result for '$resolvedImage', reformatting.\n"
-	# scan only if json not already cached
+	# scan only if json not already cached; trivy writes to a temporary file,
+	# so an aborted or failed scan never ends up in the cache
+	local scanJsonTmp="${scanJson}.tmp" trivyStderr=""
 	if [ ! -f "$scanJson" ] && [ -n "$CB_SCAN_SBOM" ]; then
-		trivy sbom --quiet --format json "$CB_SCAN_SBOM" < /dev/null > "$scanJson"
-		if [ ! -s "$scanJson" ]; then
-			rm -f "$scanJson" 2>/dev/null
+		trivyStderr=$(trivy sbom --quiet --format json "$CB_SCAN_SBOM" 2>&1 < /dev/null > "$scanJsonTmp")
+		if [ ! -s "$scanJsonTmp" ] || ! mv -f "$scanJsonTmp" "$scanJson"; then
+			rm -f "$scanJsonTmp" 2>/dev/null
 			echo "${CB_LINEHEADER}Trivy scan failed for '$CB_SCAN_SBOM'." >&2
+			[ -n "$trivyStderr" ] && echo "${CB_LINEHEADER}  $trivyStderr" >&2
 			return 1
 		fi
 	elif [ ! -f "$scanJson" ]; then
-		local trivyStderr
 		# try direct trivy image scan first (works for Docker daemon images)
-		trivyStderr=$(trivy image --quiet --format json "$resolvedImage" 2>&1 > "$scanJson")
-		if [ ! -s "$scanJson" ]; then
+		trivyStderr=$(trivy image --quiet --format json "$resolvedImage" 2>&1 > "$scanJsonTmp")
+		if [ ! -s "$scanJsonTmp" ]; then
 			# fall back: export via runtime and scan the tar (handles nerdctl/containerd where trivy can't access the image directly)
-			rm -f "$scanJson" 2>/dev/null
+			rm -f "$scanJsonTmp" 2>/dev/null
 			echo "${CB_LINEHEADER}Saving '$resolvedImage' via '$CB_CONTAINER_RUNTIME save' for trivy scan (this may take a while)..." >&2
 			local trivyTar="$CB_CONTAINER_TEMP/${imageId}-save.tar"
 			"$CB_CONTAINER_RUNTIME" save "$resolvedImage" -o "$trivyTar" 2>/dev/null
 			if [ -f "$trivyTar" ]; then
-				trivyStderr=$(trivy image --quiet --format json --input "$trivyTar" 2>&1 > "$scanJson")
+				trivyStderr=$(trivy image --quiet --format json --input "$trivyTar" 2>&1 > "$scanJsonTmp")
 				rm -f "$trivyTar" 2>/dev/null
 			fi
-			if [ ! -s "$scanJson" ]; then
-				rm -f "$scanJson" 2>/dev/null
-				echo "${CB_LINEHEADER}Trivy scan failed for '$resolvedImage'." >&2
-				[ -n "$trivyStderr" ] && echo "${CB_LINEHEADER}  $trivyStderr" >&2
-				return 1
-			fi
+		fi
+		if [ ! -s "$scanJsonTmp" ] || ! mv -f "$scanJsonTmp" "$scanJson"; then
+			rm -f "$scanJsonTmp" 2>/dev/null
+			echo "${CB_LINEHEADER}Trivy scan failed for '$resolvedImage'." >&2
+			[ -n "$trivyStderr" ] && echo "${CB_LINEHEADER}  $trivyStderr" >&2
+			return 1
 		fi
 	fi
 
@@ -1639,12 +1645,13 @@ scanRemoteSingleInternal() {
 		printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$registryHost" "$regBase64" > "$trivyDockerDir/config.json"
 		local trivyTimeout="${CB_TRIVY_TIMEOUT:-30m}"
 		[ "$CB_CONTAINER_VERBOSE" = true ] && echo "${CB_LINEHEADER}trivy image --quiet --format json --timeout $trivyTimeout $remoteRef" >&2
+		# trivy writes to a temporary file, so an aborted or failed scan never ends up in the cache
 		DOCKER_CONFIG="$trivyDockerDir" \
 			trivy image --quiet --format json --timeout "$trivyTimeout" \
-			"$remoteRef" < /dev/null > "$scanJson"
+			"$remoteRef" < /dev/null > "$scanJson.tmp"
 		rm -rf "$trivyDockerDir" 2>/dev/null
-		if [ ! -s "$scanJson" ]; then
-			rm -f "$scanJson" 2>/dev/null
+		if [ ! -s "$scanJson.tmp" ] || ! mv -f "$scanJson.tmp" "$scanJson"; then
+			rm -f "$scanJson.tmp" 2>/dev/null
 			echo "${CB_LINEHEADER}Trivy scan failed for '$remoteRef'." >&2
 			return 1
 		fi
@@ -1928,20 +1935,15 @@ scanMultipleImages() {
 	detectTrivy || return 1
 
 	# resolve each target to image data
-	local imageList=""
-	local IFS=','
-	for target in $input; do
+	local imageList="" target targets imgLine
+	# split on commas only: no word splitting or glob expansion of the targets
+	IFS=',' read -r -a targets <<< "$input"
+	for target in "${targets[@]}"; do
 		target="${target#"${target%%[![:space:]]*}"}"; target="${target%"${target##*[![:space:]]}"}"
 		[ -z "$target" ] && continue
-		local imgLine
-		imgLine=$("$CB_CONTAINER_RUNTIME" images --format '{{.ID}}|{{.Repository}}|{{.Tag}}|{{.CreatedAt}}' --filter "reference=$target" 2>/dev/null | head -n 1)
-		# fallback: try matching by image ID prefix
-		if [ -z "$imgLine" ]; then
-			imgLine=$("$CB_CONTAINER_RUNTIME" images --format '{{.ID}}|{{.Repository}}|{{.Tag}}|{{.CreatedAt}}' 2>/dev/null | awk -F'|' -v id="$target" 'substr($1,1,length(id))==id { print; exit }')
-		fi
+		imgLine=$(lookupImageLine "$target")
 		[ -n "$imgLine" ] && imageList="${imageList}${imgLine}"$'\n'
 	done
-	unset IFS
 	imageList=$(echo "$imageList" | grep -v '^$')
 
 	local imageCount=0
@@ -1989,6 +1991,70 @@ scanAllImages() {
 
 
 #########################################################################
+# csvToJson — convert the --csv output (header line, semicolon-separated
+# rows) into a JSON array of objects keyed by the column names; a line that
+# does not match the header goes to stderr
+#########################################################################
+csvToJson() {
+	awk -F';' '
+	function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); return s }
+	{ sub(/\r$/, "") }
+	$0 == "" { next }
+	!cols { cols = NF; for (i = 1; i <= NF; i++) key[i] = esc($i); next }
+	NF != cols { print > "/dev/stderr"; next }
+	{
+		row = "{"
+		for (i = 1; i <= cols; i++) row = row (i > 1 ? "," : "") "\"" key[i] "\":\"" esc($i) "\""
+		rows = rows (rows != "" ? "," : "") row "}"
+	}
+	END { print "[" rows "]" }'
+}
+
+
+
+#########################################################################
+# lookupImageLine — print ID|Repository|Tag|CreatedAt of a local image, by
+# reference or, as fallback, by image ID prefix
+# args: image
+#########################################################################
+lookupImageLine() {
+	local fmt='{{.ID}}|{{.Repository}}|{{.Tag}}|{{.CreatedAt}}' line
+	line=$("$CB_CONTAINER_RUNTIME" images --format "$fmt" --filter "reference=$1" 2>/dev/null | head -n 1)
+	[ -z "$line" ] && line=$("$CB_CONTAINER_RUNTIME" images --format "$fmt" 2>/dev/null | awk -F'|' -v id="$1" 'length(id) <= length($1) && substr($1,1,length(id))==id { print; exit }')
+	[ -n "$line" ] && echo "$line"
+}
+
+
+#########################################################################
+# resolveScanTarget — find a local image (pull it if it has a tag) and its
+# release SBOM, as CB_CONTAINER_SBOM_MODE selects it; an untagged image is
+# scanned and named by its ID. Messages go to stderr.
+# args: image (name[:tag] or image ID)
+# sets: SCAN_IMAGE_ID, SCAN_REPO_TAG, SCAN_REF, SCAN_SBOM_FILE
+#########################################################################
+resolveScanTarget() {
+	local target="$1" imgLine repo tag imgCreated
+	SCAN_IMAGE_ID="" SCAN_REPO_TAG="$target" SCAN_REF="$target" SCAN_SBOM_FILE=""
+	imgLine=$(lookupImageLine "$target")
+	if [ -z "$imgLine" ] && [ "${target#*:}" != "$target" ]; then
+		echo "${CB_LINEHEADER}Image '$target' not found locally, pulling..." >&2
+		"$CB_CONTAINER_RUNTIME" pull "$target" >/dev/null && imgLine=$(lookupImageLine "$target")
+	fi
+	if [ -z "$imgLine" ]; then
+		echo "${CB_LINEHEADER}Image '$target' not found." >&2
+		return 1
+	fi
+	IFS='|' read -r SCAN_IMAGE_ID repo tag imgCreated <<< "$imgLine"
+	SCAN_REPO_TAG="${repo}:${tag}" SCAN_REF="${repo}:${tag}"
+	if [ "$repo" = "<none>" ] || [ "$tag" = "<none>" ]; then
+		SCAN_REPO_TAG="$SCAN_IMAGE_ID" SCAN_REF="$SCAN_IMAGE_ID"
+	fi
+	[ "$CB_CONTAINER_SBOM_MODE" != off ] && SCAN_SBOM_FILE=$(findReleaseSbom "$repo" "$tag" "$imgCreated")
+	return 0
+}
+
+
+#########################################################################
 # scanContainer — scan one or more images (comma-separated) with trivy
 #########################################################################
 scanContainer() {
@@ -2003,26 +2069,61 @@ scanContainer() {
 		return $?
 	fi
 
+	checkSbomMode || return 1
 	detectTrivy || return 1
 
 	# capture start time for duration calculation
 	local scanStartSec
 	scanStartSec=$(date '+%s' 2>/dev/null)
 
-	# scan each image first to collect verbose messages
+	# scan the image first to collect verbose messages
 	CB_SCAN_VERBOSE_PRE=""
 	CB_SCAN_VERBOSE_POST=""
 	local allRows="$CB_CONTAINER_TEMP/scan-all-$$.tmp"
 	> "$allRows"
-	local scanFailed=0
-	local IFS=','
-	for target in $input; do
-		target="${target#"${target%%[![:space:]]*}"}"; target="${target%"${target##*[![:space:]]}"}"
-		[ -z "$target" ] && continue
-		scanSingleImage "$target" >> "$allRows"
-		[ $? -ne 0 ] && scanFailed=1
-	done
-	unset IFS
+	local scanFailed=0 scanNote="" target="${input//,/}" resolvedTarget
+	target="${target#"${target%%[![:space:]]*}"}"; target="${target%"${target##*[![:space:]]}"}"
+
+	# with a release SBOM, the findings of the image and of the SBOM are listed together
+	SCAN_SBOM_FILE=""
+	if [ "$CB_CONTAINER_SBOM_MODE" != off ]; then
+		resolvedTarget=$(resolveImage "$target")
+		resolveScanTarget "${resolvedTarget:-$target}" 2>/dev/null || SCAN_SBOM_FILE=""
+	fi
+	if [ -n "$SCAN_SBOM_FILE" ]; then
+		# the rows of the SBOM scan follow the rows of the image scan; a row of
+		# the SBOM with the id, package and version of an image row is skipped
+		local sbomRows="$CB_CONTAINER_TEMP/scan-sbom-$$.tmp" sbomOk=false imageOk=false
+		CB_SCAN_SBOM="$SCAN_SBOM_FILE"
+		CB_SCAN_SBOM_ID=$(sbomCacheId "$SCAN_SBOM_FILE" "$SCAN_IMAGE_ID")
+		scanSingleImage "$SCAN_REF" > "$sbomRows" && sbomOk=true
+		CB_SCAN_SBOM=""
+		if [ "$sbomOk" != true ] || [ "$CB_CONTAINER_SBOM_MODE" != replace ]; then
+			scanSingleImage "$SCAN_REF" >> "$allRows" && imageOk=true
+		fi
+		if [ "$sbomOk" = true ]; then
+			awk -v csv="$CB_CONTAINER_CSV" '
+			function key(line,    f) {
+				if (csv == "true") split(line, f, ";"); else split(line, f, " ")
+				return f[1] SUBSEP f[3] SUBSEP f[4]
+			}
+			FILENAME == ARGV[1] { if (substr($0, 1, 1) != " ") seen[key($0)] = 1; next }
+			substr($0, 1, 1) == " " { if (!skip) print; next }
+			{ skip = (key($0) in seen); if (!skip) print }
+			' "$allRows" "$sbomRows" > "$sbomRows.new"
+			cat "$sbomRows.new" >> "$allRows"
+		fi
+		rm -f "$sbomRows" "$sbomRows.new" 2>/dev/null
+		if [ "$sbomOk" = true ] && [ "$imageOk" = true ]; then
+			scanNote="Scanned the image and its release SBOM $SCAN_SBOM_FILE; findings of both are listed once."
+		elif [ "$sbomOk" = true ]; then
+			scanNote="Scanned the release SBOM $SCAN_SBOM_FILE only: application dependencies, no OS packages."
+		else
+			[ "$imageOk" = true ] || scanFailed=1
+		fi
+	else
+		scanSingleImage "$target" >> "$allRows" || scanFailed=1
+	fi
 
 	if [ $scanFailed -ne 0 ]; then
 		rm -f "$allRows" 2>/dev/null
@@ -2093,7 +2194,9 @@ scanContainer() {
 		[ -n "$scanDuration" ] && printf " [%s]" "$scanDuration"
 		echo ""
 		echo "$scanLine"
+		[ -n "$scanNote" ] && echo "${CB_LINEHEADER}${scanNote}"
 	fi
+	[ "$CB_CONTAINER_CSV" = true ] && [ -n "$scanNote" ] && echo "${CB_LINEHEADER}${scanNote}" >&2
 
 	# print verbose post-messages after output
 	[ -n "$CB_SCAN_VERBOSE_POST" ] && printf "%b" "$CB_SCAN_VERBOSE_POST"
@@ -2244,16 +2347,19 @@ CB_CONTAINER_LIST=false
 CB_CONTAINER_WIDE=false
 CB_CONTAINER_FORCE=false
 CB_CONTAINER_CSV=false
+CB_CONTAINER_JSON=false
 CB_CONTAINER_VERBOSE=false
 
-# read .cb-container config file if present (first line = default parameters)
-if [ -f ".cb-container" ]; then
+# read .cb-container config file if present (first line = default parameters);
+# not again in the --csv run of --json, which gets the parameters with the config
+if [ -f ".cb-container" ] && [ "$CB_CONTAINER_JSON_RUN" != true ]; then
 	cbContainerConfig=$(head -n 1 ".cb-container" 2>/dev/null | tr -d '\r\n\t')
 	if [ -n "$cbContainerConfig" ]; then
 		[ "$CB_CONTAINER_VERBOSE" = true ] && echo "${CB_LINEHEADER}Config: $cbContainerConfig"
 		eval set -- $cbContainerConfig '"$@"'
 	fi
 fi
+CB_CONTAINER_ARGS=("$@")
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -2267,6 +2373,7 @@ while [ $# -gt 0 ]; do
 		-w|--wide)        CB_CONTAINER_WIDE=true;;
 		-f|--force)       CB_CONTAINER_FORCE=true;;
 		--csv)            CB_CONTAINER_CSV=true;;
+		--json)           CB_CONTAINER_JSON=true;;
 		--verbose)        CB_CONTAINER_VERBOSE=true;;
 		-i|--it)          if [ -n "$2" ] && [ "${2#-}" = "$2" ]; then
 		                    shift; CB_CONTAINER_ID="$1"
@@ -2327,6 +2434,32 @@ done
 if [ "$CB_REGISTRY_FLAG" = true ] && [ -z "$CB_REGISTRY_URL" ]; then
 	echo "${CB_LINEHEADER}--registry requires a URL or CB_REGISTRY_URL must be set."
 	exit 1
+fi
+
+# --json: the rows of --csv as JSON array; run with --csv and convert the output
+if [ "$CB_CONTAINER_JSON" = true ]; then
+	jsonError=""
+	if [ "$CB_CONTAINER_CSV" = true ]; then
+		jsonError="--json can not be combined with --csv."
+	elif [ -z "$CB_CONTAINER_SCAN_TARGET" ] && [ "$CB_CONTAINER_LIST" != true ]; then
+		jsonError="--json is only supported with --list or --scan."
+	fi
+	if [ -n "$jsonError" ]; then
+		echo "${CB_LINEHEADER}${jsonError}" >&2
+		exit 1
+	fi
+	jsonArgs=()
+	for jsonArg in "${CB_CONTAINER_ARGS[@]}"; do
+		[ "$jsonArg" != "--json" ] && jsonArgs+=("$jsonArg")
+	done
+	CB_CONTAINER_JSON_RUN=true "${BASH_SOURCE[0]}" "${jsonArgs[@]}" --csv | csvToJson
+	exit "${PIPESTATUS[0]}"
+fi
+
+# --scan followed by an option (e.g. --scan --csv my-app:1.0): the image name given later is the scan target
+if [ "$CB_CONTAINER_SCAN_TARGET" = "auto" ] && [ -n "$CB_CONTAINER_START_IMAGE" ] && [ "$CB_CONTAINER_START_IMAGE" != "auto" ]; then
+	CB_CONTAINER_SCAN_TARGET="$CB_CONTAINER_START_IMAGE"
+	CB_CONTAINER_START_IMAGE=""
 fi
 
 # auto-detect project name from settings.gradle for commands without explicit target

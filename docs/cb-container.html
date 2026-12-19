@@ -130,6 +130,7 @@ cb-container --delete            # deletes the project image</code></pre>
 <tr><td><code>-w</code>, <code>--wide</code></td><td>Show wider columns for installed/fixed versions in scan output.</td></tr>
 <tr><td><code>-f</code>, <code>--force</code></td><td>Force scan, ignore cached results.</td></tr>
 <tr><td><code>--csv</code></td><td>Output as CSV (semicolon-separated). Used with <code>-l</code>/<code>--list -a</code>, <code>--scan -a</code>, or <code>--scan img1,img2</code>.</td></tr>
+<tr><td><code>--json</code></td><td>Output as JSON: the rows of <code>--csv</code> as an array of objects, keyed by the CSV column names.</td></tr>
 <tr><td><code>--verbose</code></td><td>Show additional information (cache status, file paths, list summary).</td></tr>
 <tr><td><code>-i</code>, <code>--it [name|id]</code></td><td>Connect to a running container. If not running, starts it interactively. Supports distro aliases.</td></tr>
 <tr><td><code>-s</code>, <code>--shell &lt;shell&gt;</code></td><td>Shell to use when connecting (default: <code>/bin/sh</code>).</td></tr>
@@ -243,7 +244,7 @@ cb-container --scan my-app -f               # force rescan (ignore cache)</code>
 
 <h4>Release SBOMs of common-gradle-build</h4>
 
-<p><code>--scan -a</code> and comma-separated scans (<code>--scan img1,img2</code>) look for a CycloneDX SBOM in the release folder of <a href="https://github.com/toolarium/common-gradle-build">common-gradle-build</a>. If there is a corresponding one, it is scanned with <code>trivy sbom</code> in addition to the image, and the results are merged: a finding reported by both scans (same vulnerability, package and version) is counted once. The tag is marked with <code>[img+sbom]</code>. The release folder is:</p>
+<p><code>--scan <p><code>--scan -a</code> and comma-separated scans (<code>--scan img1,img2</code>) look forlt;image<p><code>--scan -a</code> and comma-separated scans (<code>--scan img1,img2</code>) look forgt;</code>, <code>--scan -a</code> and comma-separated scans (<code>--scan img1,img2</code>) look for a CycloneDX SBOM in the release folder of <a href="https://github.com/toolarium/common-gradle-build">common-gradle-build</a>. If there is a corresponding one, it is scanned with <code>trivy sbom</code> in addition to the image, and the results are merged: a finding reported by both scans (same vulnerability, package and version) is counted once. The tag is marked with <code>[img+sbom]</code>. A single image scan (<code>--scan The tag is marked with <code>[img+sbom]</code>. The release folder is:</p>lt;imageThe tag is marked with <code>[img+sbom]</code>. The release folder is:</p>gt;</code>, also with <code>--csv</code>) lists the findings of the SBOM scan after those of the image scan, without the findings the image scan already reported; a note names the SBOM (on stderr with <code>--csv</code>). The release folder is:</p>
 
 <pre><code>~/.gradle/common-gradle-build-releases/[&lt;componentId&gt;/]&lt;name&gt;/&lt;version&gt;/sbom/&lt;name&gt;.cdx.json</code></pre>
 
@@ -284,6 +285,17 @@ cb-container --scan img1,img2 --csv          # scan specific images as CSV</code
 
 <p>List CSV header: <code>IMAGE ID;CONTAINER ID;CREATED;STARTED;SIZE;TAG</code><br>
 Scan CSV header: <code>IMAGE ID;CONTAINER ID;CREATED;CRIT;HIGH;MED;LOW;TAG</code></p>
+
+<h3>JSON Output (<code>--json</code>)</h3>
+
+<p><code>--json</code> prints the same rows as <code>--csv</code>, as a JSON array of objects keyed by the CSV column names. It works wherever <code>--csv</code> works (<code>--list</code>, <code>--scan &lt;image&gt;</code>, <code>--scan img1,img2</code>, <code>--scan -a</code>), includes the release SBOM findings in the same way, and takes results of today from the cache.</p>
+
+<pre><code>cb-container --scan my-app:1.0.0 --json            # one row per finding
+cb-container --scan -a --json                      # one summary row per image</code></pre>
+
+<pre><code>[{"CVE_ID":"CVE-2024-1234","SEVERITY":"HIGH","PACKAGE":"jackson-databind","INSTALLED":"2.15.0","FIXED":"2.15.2","TARGET":"app.jar"}]</code></pre>
+
+<p>All values are strings. Messages go to stderr; the exit code is that of the <code>--csv</code> run (<code>[]</code> if there are no rows). <code>--json</code> can not be combined with <code>--csv</code>.</p>
 
 <h3>Trivy Detection</h3>
 

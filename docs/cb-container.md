@@ -242,6 +242,25 @@ cb-container --scan img1,img2 --csv          # scan specific images as CSV
 List CSV header: `IMAGE ID;CONTAINER ID;CREATED;STARTED;SIZE;TAG`
 Scan CSV header: `IMAGE ID;CONTAINER ID;CREATED;CRIT;HIGH;MED;LOW;TAG`
 
+#### Release SBOM
+
+If the image has a CycloneDX release SBOM of common-gradle-build (`~/.gradle/common-gradle-build-releases`, override with `CB_CONTAINER_RELEASE_PATH`), every scan also scans the SBOM: `--scan <image>` (also with `--csv`) lists the findings of the SBOM scan after those of the image scan, without the findings the image scan already reported, and a note names the SBOM (on stderr with `--csv`). `--scan -a` and `--scan img1,img2` count a finding of both scans once and mark the tag with `[img+sbom]`. `CB_CONTAINER_SBOM_MODE` selects `merge` (default), `replace` (only the SBOM) or `off`.
+
+#### JSON Output (`--json`)
+
+`--json` prints the same rows as `--csv`, as a JSON array of objects keyed by the CSV column names. It works wherever `--csv` works (`--list`, `--scan <image>`, `--scan img1,img2`, `--scan -a`), includes the release SBOM findings in the same way, and takes results of today from the cache:
+
+```bash
+cb-container --scan my-app:1.0.0 --json            # one row per finding
+cb-container --scan -a --json                      # one summary row per image
+```
+
+```json
+[{"CVE_ID":"CVE-2024-1234","SEVERITY":"HIGH","PACKAGE":"jackson-databind","INSTALLED":"2.15.0","FIXED":"2.15.2","TARGET":"app.jar"}]
+```
+
+All values are strings. Messages go to stderr; the exit code is that of the `--csv` run (`[]` if there are no rows). `--json` can not be combined with `--csv`.
+
 #### Auto-Pull for Private Registries
 
 When scanning an image that is not in the local store, `cb-container` automatically tries to pull it:

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-18
+### Added
+- `cb-container` / `cb-container.bat`: new `--json` option: the rows of `--csv` as JSON array of objects, keyed by the CSV column names. Works wherever `--csv` works (`--list`, `--scan <image>`, `--scan img1,img2`, `--scan -a`); can not be combined with `--csv`.
+
+### Changed
+- `cb-container` / `cb-container.bat`: `--scan <image>` (table, `--csv`, `--json`) also scans the release SBOM of the image if there is one, as `--scan -a` and `--scan img1,img2` already do; a finding reported by both is listed once. `CB_CONTAINER_SBOM_MODE` applies as well.
+
+### Fixed
+- `cb-container` / `cb-container.bat`: `--scan --csv <image>` ignored the image name when an option came between `--scan` and the image, and scanned the project image (`auto`) instead.
+- `cb-container` / `cb-container.bat`: an interrupted trivy run could leave an incomplete scan result in the cache, which was reused for the rest of the day; results are now written to a temporary file first.
+- `cb-container` / `cb-container.bat`: trivy error messages are shown on stderr when a scan fails.
+- `cb-container`: comma-separated scan targets were subject to filename globbing (e.g. `my-*`).
+- `cb-container.bat`: "Image not found" during a scan is written to stderr, so it no longer ends up in the `--csv` / `--json` output.
+
 ## [1.2.0] - 2026-12-17
 ### Added
 - `cb-container` / `cb-container.bat`: `--scan -a` and comma-separated scans (`--scan img1,img2`) also scan the CycloneDX release SBOM of common-gradle-build (`~/.gradle/common-gradle-build-releases`, override with `CB_CONTAINER_RELEASE_PATH`) if there is a corresponding one, and merges it with the image scan; a finding reported by both is counted once. Such images are marked with `[img+sbom]`. `CB_CONTAINER_SBOM_MODE` selects `merge` (default), `replace` (SBOM instead of image, marked `[sbom]`, application dependencies only) or `off`.
