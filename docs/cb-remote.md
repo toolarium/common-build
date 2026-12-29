@@ -148,7 +148,7 @@ cb-remote --stop
 1. Git packs the staged files, or with `--worktree` all local files that git does not ignore. Nothing is committed, pushed or stashed, and what is staged does not change.
 2. The files are copied to `~/cb-remote/<number>/<project name>`. Sources of the previous build are removed, the build output stays there, so that later builds are faster.
 3. `cb` runs there with your parameters. Remote paths in the output are replaced by the local ones.
-4. The `build` and `target` folders are copied back, also after a failed build.
+4. The `build` and `target` folders of the project and its modules are copied back, also after a failed build. A module is a folder with a `src` folder or a build file; other folders are reported and not copied.
 5. `cb-remote` returns the exit code of `cb`.
 
 The `<number>` is a checksum (`cksum`) of the name of the local computer and the full local path of the project. It is always the same for the same project folder, so the next build finds its previous output. Two computers, or two copies of a project in different folders, get different numbers and don't disturb each other. If the project is moved or renamed locally, it gets a new folder; the old one stays on the remote computer and can be deleted there.
@@ -157,7 +157,7 @@ The local `build` folders are **replaced**, but only if git ignores everything i
 
 ## Limits
 
-- Release, publish and deploy tasks are refused, also any other task with such a word in its name and short names that can mean publish or release, e.g. `aP`. `--new`, `--setenv`, `--explore`, `--install` and `--update` are refused too. This also applies if `cb-remote` builds locally; use `cb` for them.
+- Release, publish and deploy tasks are refused, also any other task with such a word in its name and short names that can mean one of them or upload, e.g. `aP`. `--new`, `--setenv`, `--explore`, `--install` and `--update` are refused too. This also applies if `cb-remote` builds locally; use `cb` for them.
 - The git history is not copied: the build shows an empty commit.
 - Git submodules and files with the git attribute `export-ignore` are not copied.
 - Container images (`cb dockerBuild`, `CB_BUILD_ALWAYS_DOCKER_IMAGE=true`) need Docker on the remote computer and stay there. The vulnerability scan needs trivy there (`cb --install trivy`).

@@ -42,10 +42,10 @@ CB_REMOTE_VARIABLES="CB_INTEGRATION_ENABLED CB_VULNERABILITY_SCANNER_ENABLED CB_
 # start of the scripts that run cb on the remote computer
 CB_REMOTE_FIND_CB='
 fail() { echo ".: $1" >&2; exit 90; }
-if ! command -v cb >/dev/null 2>&1; then
-	# cb-install sets cb up in .bashrc, which only an interactive shell reads
-	eval "$(bash -ic "export -p" 2>/dev/null </dev/null | grep -E "^declare -x (PATH|CB_[A-Za-z0-9_]+)=\".*\"\$")"
-fi
+# cb-install sets cb up in .bashrc, which only an interactive shell reads; the variables of the build can be there too
+names="CB_[A-Za-z0-9_]+|COMMON_GRADLE_BUILD_[A-Z]+|ENV_NAME|BASE_URL|TESTCASE"
+command -v cb >/dev/null 2>&1 || names="PATH|$names"
+eval "$(bash -ic "export -p" 2>/dev/null </dev/null | grep -E "^declare -x ($names)=\".*\"\$")"
 command -v cb >/dev/null 2>&1 || fail "cb not found on the remote computer, install the common-build there."
 '
 
@@ -88,13 +88,17 @@ CB_REMOTE_STOP_SCRIPT="$CB_REMOTE_FIND_CB"'
 cb --stop </dev/null
 '
 
-# runs on the remote computer: <folder>; writes all build folders as archive to stdout
+# the line before the archive, a login message of the remote computer can be in front of it
+CB_REMOTE_ARCHIVE_START="cb-remote-archive"
+
+# runs on the remote computer: <folder> <start line>; writes all build folders as archive to stdout
 CB_REMOTE_COPY_SCRIPT='
 cd "$1" || exit 1
 if command -v flock >/dev/null 2>&1; then
 	exec 9>.git/cb-remote.lock
 	flock -n 9 || exit 1
 fi
+printf "\n%s\n" "$2"
 find . \( -name .git -o -name .gradle -o -name node_modules \) -prune -o -type d \( -name build -o -name target \) -prune -print | tar -czf - -T -
 '
 
@@ -177,6 +181,8 @@ checkParameters() {
 						for taskPart in $(printf '%s' "${arg##*:}" | tr -cd 'A-Za-z' | sed 's/[A-Z]/ &/g' | tr '[:upper:]' '[:lower:]'); do
 							case "publish" in "$taskPart"*) endWithError "$arg can mean publish, use the full task name." ;; esac
 							case "release" in "$taskPart"*) endWithError "$arg can mean release, use the full task name." ;; esac
+							case "deploy" in "$taskPart"*) endWithError "$arg can mean deploy, use the full task name." ;; esac
+							case "upload" in "$taskPart"*) endWithError "$arg can mean upload, use the full task name." ;; esac
 						done ;;
 				esac ;;
 		esac
@@ -189,7 +195,11 @@ checkParameters() {
 # quote: prints the parameters quoted for a remote shell
 #########################################################################
 quote() {
-	for arg in "$@"; do printf " '%s'" "$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")"; done
+	for arg in "$@"; do
+		# the point keeps line breaks at the end
+		quoted=$(printf '%s.' "$arg" | sed "s/'/'\\\\''/g")
+		printf " '%s'" "${quoted%.}"
+	done
 }
 
 
@@ -236,25 +246,46 @@ build() {
 #########################################################################
 localPaths() {
 	pathEnd="(/[^][:space:]/:;,=\"'()<>|[]+)+\$"
+	remoteBase="/${CB_REMOTE_PATH#/}"
 	remoteRoot=""
+	remoteRootUrl=""
+	localRootUrl="${localRoot// /%20}"
 	lineEnd="\n"
 	while [ -n "$lineEnd" ]; do
 		# the last line can have no line break
 		IFS= read -r line || lineEnd=""
-		result=""
-		if [ -z "$remoteRoot" ] && [[ "$line" == *"/$remoteName"* ]]; then
-			# the first path shows where the remote folder is
-			before="${line%%"/$remoteName"*}"
-			[[ "$before" =~ $pathEnd ]] && remoteRoot="${BASH_REMATCH[0]}/$remoteName"
+		if [ -z "$remoteRoot" ]; then
+			# the first path shows where the remote folder is; an url has %20 for a space
+			before="${line//\%20/ }"
+			if [[ "$before" == *"/$remoteName"* ]]; then
+				before="${before%%"/$remoteName"*}"
+				base=""
+				[[ "$before" == *"$remoteBase" ]] && base="$remoteBase" && before="${before%"$remoteBase"}"
+				if [[ "$before" =~ $pathEnd ]]; then
+					remoteRoot="${BASH_REMATCH[0]}$base/$remoteName"
+				elif [ -n "$base" ]; then
+					remoteRoot="$base/$remoteName"
+				fi
+				remoteRootUrl="${remoteRoot// /%20}"
+			fi
 		fi
-		while [ -n "$remoteRoot" ] && [[ "$line" == *"$remoteRoot"* ]]; do
-			before="${line%%"$remoteRoot"*}"
-			line="${line#*"$remoteRoot"}"
-			# file:///C:/folder
-			case "$before$localRoot" in *file://[A-Za-z]:*) before="$before/" ;; esac
-			result="$result$before$localRoot"
+		for root in "$remoteRoot" "$remoteRootUrl"; do
+			result=""
+			while [ -n "$root" ] && [[ "$line" == *"$root"* ]]; do
+				before="${line%%"$root"*}"
+				line="${line#*"$root"}"
+				replacement="$localRoot"
+				case "$before" in
+					*file:|*file://)
+						replacement="$localRootUrl"
+						# file:///C:/folder
+						case "$replacement" in /*) ;; *) replacement="/$replacement" ;; esac ;;
+				esac
+				result="$result$before$replacement"
+			done
+			line="$result$line"
 		done
-		printf "%s$lineEnd" "$result$line"
+		printf "%s$lineEnd" "$line"
 	done
 }
 
@@ -295,7 +326,10 @@ isReplaceable() {
 #########################################################################
 copyBuildFolders() {
 	mkdir "$CB_REMOTE_TEMP/result" || return 1
-	runRemote "sh -c$(quote "$CB_REMOTE_COPY_SCRIPT" cb-remote "$remoteFolder")" < /dev/null | tar -xzf - -C "$CB_REMOTE_TEMP/result"
+	runRemote "sh -c$(quote "$CB_REMOTE_COPY_SCRIPT" cb-remote "$remoteFolder" "$CB_REMOTE_ARCHIVE_START")" < /dev/null | {
+		while IFS= read -r line && [ "$line" != "$CB_REMOTE_ARCHIVE_START" ]; do :; done
+		tar -xzf - -C "$CB_REMOTE_TEMP/result"
+	}
 	[ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = "00" ] || return 1
 
 	result=0
@@ -304,7 +338,10 @@ copyBuildFolders() {
 		folder="${folder#./}"
 		# part of a folder name with a line break
 		case "/$folder" in */build|*/target) ;; *) continue ;; esac
-		isProjectOutput "$folder" || continue
+		if ! isProjectOutput "$folder"; then
+			[ -d "$CB_REMOTE_TEMP/result/$folder" ] && isReplaceable "$folder" && echo "${CB_LINEHEADER}$folder is not copied back, its parent folder has no src folder or build file." >&2
+			continue
+		fi
 		if ! isReplaceable "$folder"; then
 			[ -d "$CB_REMOTE_TEMP/result/$folder" ] && echo "${CB_LINEHEADER}$folder has files that git does not ignore, it is not replaced." >&2 && result=1
 			continue

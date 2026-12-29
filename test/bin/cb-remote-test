@@ -19,7 +19,7 @@ PROJECT="$TEST_DIR/my project"
 PASS=0
 FAIL=0
 unset CB_REMOTE_HOST CB_REMOTE_PATH CB_REMOTE_ENABLED CLICOLOR_FORCE NO_COLOR CB_INTEGRATION_ENABLED CB_VULNERABILITY_SCANNER_ENABLED CB_VULNERABILITY_SCANNER_ABORT CB_BUILD_ALWAYS_DOCKER_IMAGE
-unset ENV_NAME BASE_URL TESTCASE CB_CUSTOM_CONFIG
+unset ENV_NAME BASE_URL TESTCASE CB_CUSTOM_CONFIG COMMON_GRADLE_BUILD_HOME
 
 #########################################################################
 # assertion helpers
@@ -55,7 +55,11 @@ setup() {
 #!/usr/bin/env bash
 for last in "\$@"; do host="\$previous"; previous="\$last"; done
 echo "\$host" > "$TEST_DIR/ssh-host"
-[ "\$1" = "-G" ] && exit 1
+# an old ssh does not know the option of the check
+[ "\$1" = "-G" ] && [ -f "$TEST_DIR/old-ssh" ] && exit 1
+[ "\$1" = "-G" ] && exit 0
+echo "\${@:1:\$#-1}" > "$TEST_DIR/ssh-options"
+[ -f "$TEST_DIR/ssh-welcome" ] && cat "$TEST_DIR/ssh-welcome"
 [ -f "$TEST_DIR/offline" ] && exit 255
 # without the PATH of the user: an installed cb must not be found
 cd "$REMOTE_HOME" && PATH="$TEST_DIR/remote-bin:$(dirname "$(command -v git)"):/usr/bin:/bin" HOME="$REMOTE_HOME" CB_HOME="" bash -c "\$last"
@@ -73,7 +77,8 @@ for arg in "$@"; do echo "arg[$arg]"; done
 echo "content[$(cat a.txt)] url[$(git config --get remote.origin.url)] stdin[$(cat)]"
 echo "files[$(find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | tr '\n' ' ')]"
 echo "term[$TERM] value[$CB_TEST_VALUE2]"
-echo "integration[$CB_INTEGRATION_ENABLED] scanner[$CB_VULNERABILITY_SCANNER_ENABLED] image[$CB_BUILD_ALWAYS_DOCKER_IMAGE] abort[$CB_VULNERABILITY_SCANNER_ABORT] env[$ENV_NAME] url[$BASE_URL] case[$TESTCASE] config[$CB_CUSTOM_CONFIG]"
+echo "integration[$CB_INTEGRATION_ENABLED] scanner[$CB_VULNERABILITY_SCANNER_ENABLED] image[$CB_BUILD_ALWAYS_DOCKER_IMAGE] abort[$CB_VULNERABILITY_SCANNER_ABORT] env[$ENV_NAME] url[$BASE_URL] case[$TESTCASE] config[$CB_CUSTOM_CONFIG] home[$COMMON_GRADLE_BUILD_HOME]"
+echo "report file://${PWD// /%20}/build/r.html"
 printf 'color \033[36m%s\033[0m\n' "$PWD/a.txt"
 echo "at file://$PWD/a.txt and $PWD/b.txt"
 echo "classpath $PWD/a.jar:$PWD/b.jar"
@@ -152,7 +157,7 @@ test_parameters() {
 	assertEquals "1" "$exitCode" "publish refused"
 	run :module:pTML
 	assertEquals "1" "$exitCode" "short name of a publish task refused"
-	for task in deploy aP cARR PUBLISH uploadArchives rel; do
+	for task in deploy deplo aP cARR PUBLISH uploadArchives uA rel; do
 		run "$task"
 		assertEquals "1" "$exitCode" "$task refused"
 	done
@@ -177,7 +182,17 @@ test_staged() {
 	assertEquals "0" "$(tail -c 5 "$TEST_DIR/stdout" | wc -l | tr -d ' ')" "no line break added at the end"
 	localRoot=$(pwd -W 2>/dev/null || pwd)
 	assertContains "$output" "and $localRoot/b.txt" "local path in the output"
-	assertContains "$output" "file:///${localRoot#/}/a.txt" "local path in a file url"
+	localUrl="file:///${localRoot#/}"
+	localUrl="${localUrl// /%20}"
+	assertContains "$output" "at $localUrl/a.txt" "local path in a file url"
+	assertContains "$output" "report $localUrl/build/r.html" "local path in a file url with %20 for a space"
+	CB_REMOTE_PATH="my builds/cb" run
+	assertContains "$output" "and $localRoot/b.txt" "local path with a space in CB_REMOTE_PATH"
+	assertContains "$output" "report $localUrl/build/r.html" "local url with a space in CB_REMOTE_PATH"
+	CB_REMOTE_PATH="$REMOTE_HOME/abs dir" run
+	assertContains "$output" "and $localRoot/b.txt" "local path with an absolute CB_REMOTE_PATH"
+	run $'line break\n'
+	assertContains "$output" $'arg[line break\n]' "parameter with a line break at the end"
 	assertContains "$output" "json $localRoot/a.txt\\n$localRoot/b.txt mirror $localRoot/gcov$localRoot/c" "paths next to other text"
 	assertEquals "error in $localRoot/a.txt" "$(tail -n 1 "$TEST_DIR/stderr")" "stderr is separated, with the local path"
 	assertContains "$output" "color "$'\033'"[36m$localRoot/a.txt"$'\033'"[0m" "local path in a colored text"
@@ -250,7 +265,18 @@ test_build_folders() {
 	rm -rf Build
 	run processResources
 	assertEquals "0" "$exitCode" "normal task with several words"
-	echo "build/" > .gitignore
+	printf 'welcome' > "$TEST_DIR/ssh-welcome"
+	echo "old" > build/reports/result.txt
+	run
+	assertEquals "0 remote" "$exitCode $(cat build/reports/result.txt)" "copied back with a login message of the remote computer"
+	rm -f "$TEST_DIR/ssh-welcome"
+	git rm -q -f --cached module/build.gradle module/src/Main.txt
+	echo "java" > module/x.java
+	git add module/x.java
+	echo "old" > module/build/result.txt
+	run
+	assertEquals "0 old" "$exitCode $(cat module/build/result.txt)" "build folder of an unknown module is kept"
+	assertContains "$errorOutput" "module/build is not copied back" "build folder of an unknown module explained"
 }
 
 test_bashrc() {
@@ -290,6 +316,14 @@ test_variables() {
 	echo "# empty" > "$REMOTE_HOME/.bash_profile"
 	CB_INTEGRATION_ENABLED=true run test
 	assertContains "$output" "integration[true] scanner[remote]" "local value wins over .bashrc"
+	# cb is in the profile, the variables only in .bashrc
+	echo "export PATH=\"$REMOTE_HOME/devtools/bin:\$PATH\"" > "$REMOTE_HOME/.bash_profile"
+	echo "export CB_INTEGRATION_ENABLED=rc ENV_NAME=rc BASE_URL=rc TESTCASE='a b' CB_CUSTOM_CONFIG=rc COMMON_GRADLE_BUILD_HOME=rc PATH=/nowhere:/usr/bin:/bin" > "$REMOTE_HOME/.bashrc"
+	run test
+	assertContains "$output" "integration[rc]" "switch of .bashrc is used"
+	assertContains "$output" "env[rc] url[rc] case[a b] config[rc] home[rc]" "other variables of .bashrc are used"
+	ENV_NAME=int run test
+	assertContains "$output" "env[int] url[rc]" "local ENV_NAME wins over .bashrc"
 }
 
 test_stop() {
@@ -331,6 +365,11 @@ test_host() {
 	checkHost "ssh://user@invented:223" "ssh://user@invented:223"
 	checkHost "user@2001:db8::1" "user@2001:db8::1"
 	checkHost "user@[2001:db8::1]:223" "ssh://user@[2001:db8::1]:223"
+	assertContains "$(cat "$TEST_DIR/ssh-options")" "WarnWeakCrypto=no" "no warning about the key exchange"
+	touch "$TEST_DIR/old-ssh"
+	run --no-copy
+	case "$(cat "$TEST_DIR/ssh-options")" in *WarnWeakCrypto*) result=found ;; *) result=missing ;; esac
+	assertEquals "missing" "$result" "option not used with an old ssh"
 }
 
 test_failures() {

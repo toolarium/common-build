@@ -199,7 +199,7 @@ ENV_NAME=int TESTCASE="has title" cb-remote -w test</code></pre>
 <li>Git packs the staged files, or with <code>--worktree</code> all local files that git does not ignore. Nothing is committed, pushed or stashed, and what is staged does not change.</li>
 <li>The files are copied to <code>~/cb-remote/&lt;number&gt;/&lt;project name&gt;</code>. Sources of the previous build are removed, the build output stays there, so that later builds are faster.</li>
 <li><code>cb</code> runs there with your parameters. Remote paths in the output are replaced by the local ones.</li>
-<li>The <code>build</code> and <code>target</code> folders are copied back, also after a failed build.</li>
+<li>The <code>build</code> and <code>target</code> folders of the project and its modules are copied back, also after a failed build. A module is a folder with a <code>src</code> folder or a build file; other folders are reported and not copied.</li>
 <li><code>cb-remote</code> returns the exit code of <code>cb</code>.</li>
 </ol>
 
@@ -210,7 +210,7 @@ ENV_NAME=int TESTCASE="has title" cb-remote -w test</code></pre>
 <h2>Limits</h2>
 
 <ul>
-<li>Release, publish and deploy tasks are refused, also any other task with such a word in its name and short names that can mean publish or release, e.g. <code>aP</code>. <code>--new</code>, <code>--setenv</code>, <code>--explore</code>, <code>--install</code> and <code>--update</code> are refused too. This also applies if <code>cb-remote</code> builds locally; use <code>cb</code> for them.</li>
+<li>Release, publish and deploy tasks are refused, also any other task with such a word in its name and short names that can mean one of them or upload, e.g. <code>aP</code>. <code>--new</code>, <code>--setenv</code>, <code>--explore</code>, <code>--install</code> and <code>--update</code> are refused too. This also applies if <code>cb-remote</code> builds locally; use <code>cb</code> for them.</li>
 <li>The git history is not copied: the build shows an empty commit.</li>
 <li>Git submodules and files with the git attribute <code>export-ignore</code> are not copied.</li>
 <li>Container images (<code>cb dockerBuild</code>, <code>CB_BUILD_ALWAYS_DOCKER_IMAGE=true</code>) need Docker on the remote computer and stay there. The vulnerability scan needs trivy there (<code>cb --install trivy</code>).</li>
