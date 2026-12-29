@@ -1,0 +1,418 @@
+#!/usr/bin/env bash
+
+#########################################################################
+#
+# cb-remote
+#
+# Copyright by toolarium, all rights reserved.
+#
+# This file is part of the toolarium common-build.
+#
+# The common-build is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# The common-build is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with the common-build. If not, see <http://www.gnu.org/licenses/>.
+#
+#########################################################################
+
+
+PN=$(basename "$0")
+[ -z "$CB_LINEHEADER" ] && CB_LINEHEADER=".: "
+[ -z "$CB_REMOTE_PATH" ] && CB_REMOTE_PATH="cb-remote"
+[ -z "$CB_REMOTE_SSH" ] && CB_REMOTE_SSH="ssh"
+[ -z "$CB_REMOTE_ENABLED" ] && CB_REMOTE_ENABLED=false
+CB_REMOTE_WORKTREE=false
+CB_REMOTE_COPY=true
+CB_REMOTE_STOP=false
+CB_REMOTE_TEMP=""
+# exit code of the remote script if the build could not be started
+CB_REMOTE_NOT_STARTED=90
+# switches of the build and the test selection of testing projects: a local value is passed on, otherwise the remote
+# computer decides. Variables of the installation (e.g. CB_CUSTOM_CONFIG) and credentials don't belong here
+CB_REMOTE_VARIABLES="CB_INTEGRATION_ENABLED CB_VULNERABILITY_SCANNER_ENABLED CB_VULNERABILITY_SCANNER_ABORT CB_BUILD_ALWAYS_DOCKER_IMAGE ENV_NAME BASE_URL TESTCASE"
+
+# start of the scripts that run cb on the remote computer
+CB_REMOTE_FIND_CB='
+fail() { echo ".: $1" >&2; exit 90; }
+if ! command -v cb >/dev/null 2>&1; then
+	# cb-install sets cb up in .bashrc, which only an interactive shell reads
+	eval "$(bash -ic "export -p" 2>/dev/null </dev/null | grep -E "^declare -x (PATH|CB_[A-Za-z0-9_]+)=\".*\"\$")"
+fi
+command -v cb >/dev/null 2>&1 || fail "cb not found on the remote computer, install the common-build there."
+'
+
+# runs on the remote computer: <folder> <project path in it> <git url> <one output: true|false> <color: true|false>
+# <number of variables> [name=value ...] [cb parameters]
+CB_REMOTE_SCRIPT="$CB_REMOTE_FIND_CB"'
+folder="$1"; projectPath="$2"; url="$3"; oneOutput="$4"; color="$5"; variables="$6"; shift 6
+command -v git >/dev/null 2>&1 || fail "git not found on the remote computer."
+mkdir -p "$folder" && cd "$folder" || fail "Could not create the remote folder $folder."
+if ! [ -f .git/cb-remote ]; then
+	[ -z "$(ls -A)" ] || fail "The remote folder $folder was not created by cb-remote, give up."
+	git init -q . >/dev/null 2>&1 && : > .git/cb-remote || fail "Could not prepare the remote folder $folder."
+fi
+if command -v flock >/dev/null 2>&1; then
+	exec 9>.git/cb-remote.lock
+	flock -n 9 || fail "Another remote build of this project is running."
+fi
+[ -n "$url" ] && git config remote.origin.url "$url"
+# remove exactly the files of the last run, keep the build output for faster builds
+if [ -f .git/cb-remote.files ]; then
+	LC_ALL=C grep -a -v "/$" .git/cb-remote.files | tr "\n" "\0" | xargs -0 -r rm -f -- || fail "Could not remove the old sources."
+fi
+tar --quoting-style=literal -xvf - > .git/cb-remote.files || fail "Could not copy the sources."
+cd "./$projectPath" || fail "Folder $projectPath not found."
+# after .bashrc, so that the local values win
+while [ "$variables" -gt 0 ]; do export "$1"; shift; variables=$((variables-1)); done
+# the build uses colors depending on the type of the terminal
+[ "$color" = "true" ] && export TERM=xterm-256color || export TERM=dumb
+[ "$oneOutput" = "true" ] && exec 2>&1
+cb "$@" </dev/null 9>&-
+code=$?
+# these codes mean that the connection failed or that the build was not started
+[ $code -eq 255 ] || [ $code -eq 90 ] && code=1
+exit $code
+'
+
+# runs on the remote computer: <folder> <project path in it>; stops the gradle processes. No lock, a running build ends too
+CB_REMOTE_STOP_SCRIPT="$CB_REMOTE_FIND_CB"'
+[ -f "$1/.git/cb-remote" ] && cd "$1/$2" || { echo ".: This project has no remote build yet, nothing to stop."; exit 0; }
+cb --stop </dev/null
+'
+
+# runs on the remote computer: <folder>; writes all build folders as archive to stdout
+CB_REMOTE_COPY_SCRIPT='
+cd "$1" || exit 1
+if command -v flock >/dev/null 2>&1; then
+	exec 9>.git/cb-remote.lock
+	flock -n 9 || exit 1
+fi
+find . \( -name .git -o -name .gradle -o -name node_modules \) -prune -o -type d \( -name build -o -name target \) -prune -print | tar -czf - -T -
+'
+
+
+#########################################################################
+# printUsage
+#########################################################################
+printUsage() {
+	echo "$PN - run cb on a remote linux computer"
+	echo "usage: $PN [OPTION] [cb parameters]"
+	echo ""
+	echo "Copies the staged state of the git repository to the remote computer, runs cb"
+	echo "there and copies the build folders back. The output and the exit code are those"
+	echo "of cb. The local build folders (build, target) are replaced, if git ignores them."
+	echo ""
+	echo "Overview of the available OPTIONs:"
+	echo " -h, --help           Show this help message."
+	echo " --host [user@host]   The remote computer, default \$CB_REMOTE_HOST. Builds remotely"
+	echo "                      also without CB_REMOTE_ENABLED."
+	echo " -w, --worktree       Build all local files, also not staged and untracked ones."
+	echo " --no-copy            Do not copy the build folders back."
+	echo " --stop               Stop the gradle processes on the remote computer, as cb --stop"
+	echo "                      does locally. Nothing is copied or built."
+	echo ""
+	echo "Environment variable:"
+	echo " CB_REMOTE_ENABLED    Set to true to build remotely, default false. If it is not"
+	echo "                      true or CB_REMOTE_HOST is not set, cb runs locally."
+	echo " CB_REMOTE_HOST       The remote computer, e.g. user@linuxbox or with a port"
+	echo "                      user@linuxbox:2222."
+	echo " CB_REMOTE_PATH       The folder on the remote computer, default cb-remote in"
+	echo "                      the home folder."
+	echo " CB_REMOTE_SSH        The ssh command, default ssh, e.g. \"ssh -p 2222\"."
+	echo ""
+	echo "Passed on to the build if they are set, otherwise the values of the remote computer"
+	echo "are used:"
+	for name in $CB_REMOTE_VARIABLES; do echo " $name"; done
+	echo ""
+	echo "The remote computer needs ssh access with a key, git and the common-build."
+	echo ""
+	echo "Example:"
+	echo " $PN"
+	echo " $PN test --tests \"UnitTest\""
+}
+
+
+#########################################################################
+# endWithError
+#########################################################################
+endWithError() {
+	echo "${CB_LINEHEADER}$1" >&2
+	exit 1
+}
+
+
+#########################################################################
+# cleanup
+#########################################################################
+cleanup() {
+	[ -n "$CB_REMOTE_TEMP" ] && rm -rf "$CB_REMOTE_TEMP"
+}
+
+
+#########################################################################
+# checkParameters: refuses what makes no sense in a temporary remote copy
+#########################################################################
+checkParameters() {
+	previous=""
+	for arg in "$@"; do
+		case "$previous" in
+			--tests|-x|--exclude-task|-p|--project-dir|-I|--init-script|--java) ;;
+			*)
+				case "$arg" in
+					--new|-new|--setenv|--explore|-exp|--install|--update) endWithError "$arg is not supported by $PN, use cb." ;;
+					-*) ;;
+					*)
+						case "$(printf '%s' "$arg" | tr '[:upper:]' '[:lower:]')" in
+							*release*|*publish*|*deploy*|*uploadarchives*) endWithError "$arg is not supported by $PN: release from the local repository." ;;
+						esac
+						# short task names of gradle, e.g. pTML for publishToMavenLocal, aP for artifactoryPublish
+						for taskPart in $(printf '%s' "${arg##*:}" | tr -cd 'A-Za-z' | sed 's/[A-Z]/ &/g' | tr '[:upper:]' '[:lower:]'); do
+							case "publish" in "$taskPart"*) endWithError "$arg can mean publish, use the full task name." ;; esac
+							case "release" in "$taskPart"*) endWithError "$arg can mean release, use the full task name." ;; esac
+						done ;;
+				esac ;;
+		esac
+		previous="$arg"
+	done
+}
+
+
+#########################################################################
+# quote: prints the parameters quoted for a remote shell
+#########################################################################
+quote() {
+	for arg in "$@"; do printf " '%s'" "$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")"; done
+}
+
+
+#########################################################################
+# runRemote: runs a command on the remote computer
+#########################################################################
+runRemote() {
+	# no conversion of paths in the parameters by Git Bash
+	MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $CB_REMOTE_SSH $sshOptions "$CB_REMOTE_HOST" "$1"
+}
+
+
+#########################################################################
+# createTree: prints the git tree to build
+#########################################################################
+createTree() {
+	[ "$CB_REMOTE_WORKTREE" = "false" ] && git write-tree && return
+	[ "$CB_REMOTE_WORKTREE" = "false" ] && return 1
+
+	# all local files, with a copy of the index: what is staged does not change
+	[ -f "$gitDir/index" ] && cp "$gitDir/index" "$CB_REMOTE_TEMP/index"
+	GIT_INDEX_FILE="$CB_REMOTE_TEMP/index" git add -A . 2>/dev/null && GIT_INDEX_FILE="$CB_REMOTE_TEMP/index" git write-tree
+}
+
+
+#########################################################################
+# build: copies the sources and runs cb; the exit code is written to a file
+#########################################################################
+build() {
+	numberOfVariables=0
+	for name in $CB_REMOTE_VARIABLES; do
+		[ -z "${!name}" ] && continue
+		set -- "$name=${!name}" "$@"
+		numberOfVariables=$((numberOfVariables+1))
+	done
+	git -c core.autocrlf=false -c core.eol=lf archive --format=tar "$tree" \
+		| runRemote "bash -lc$(quote "$CB_REMOTE_SCRIPT" cb-remote "$remoteFolder" "$projectPath" "$gitUrl" "$oneOutput" "$color" "$numberOfVariables" "$@")"
+	echo "${PIPESTATUS[1]}" > "$CB_REMOTE_TEMP/status"
+}
+
+
+#########################################################################
+# localPaths: replaces the path of the remote folder by the local one
+#########################################################################
+localPaths() {
+	pathEnd="(/[^][:space:]/:;,=\"'()<>|[]+)+\$"
+	remoteRoot=""
+	lineEnd="\n"
+	while [ -n "$lineEnd" ]; do
+		# the last line can have no line break
+		IFS= read -r line || lineEnd=""
+		result=""
+		if [ -z "$remoteRoot" ] && [[ "$line" == *"/$remoteName"* ]]; then
+			# the first path shows where the remote folder is
+			before="${line%%"/$remoteName"*}"
+			[[ "$before" =~ $pathEnd ]] && remoteRoot="${BASH_REMATCH[0]}/$remoteName"
+		fi
+		while [ -n "$remoteRoot" ] && [[ "$line" == *"$remoteRoot"* ]]; do
+			before="${line%%"$remoteRoot"*}"
+			line="${line#*"$remoteRoot"}"
+			# file:///C:/folder
+			case "$before$localRoot" in *file://[A-Za-z]:*) before="$before/" ;; esac
+			result="$result$before$localRoot"
+		done
+		printf "%s$lineEnd" "$result$line"
+	done
+}
+
+
+#########################################################################
+# findBuildFolders: prints the build folders below the current folder
+#########################################################################
+findBuildFolders() {
+	find . \( -name .git -o -name .gradle -o -name node_modules \) -prune -o -type d \( -name build -o -name target \) -prune -print
+}
+
+
+#########################################################################
+# isProjectOutput: true if the folder $1 is in the root folder or in a module
+# of the built files; any other folder named build is not touched
+#########################################################################
+isProjectOutput() {
+	case "$1" in */*) ;; *) return 0 ;; esac
+	git -c core.quotePath=false ls-tree --name-only "$tree" -- "${1%/*}/" | grep -Eq '/(src|build\.gradle|build\.gradle\.kts|pom\.xml|build\.xml|package\.json)$'
+}
+
+
+#########################################################################
+# isReplaceable: true if git ignores the folder $1 and everything in it. Upper
+# and lower case are the same, as in the file system of Windows and macOS
+#########################################################################
+isReplaceable() {
+	git check-ignore -q "$1/" || return 1
+	ownFiles=$(git ls-files --cached --others --exclude-standard -- ":(top,literal,icase)$1") || return 1
+	[ -z "$ownFiles" ]
+}
+
+
+#########################################################################
+# copyBuildFolders: replaces the local build folders by the remote ones. A
+# local one that does not exist remotely is an old result and is removed.
+# Folders with files in git, or not ignored by git, are never changed.
+#########################################################################
+copyBuildFolders() {
+	mkdir "$CB_REMOTE_TEMP/result" || return 1
+	runRemote "sh -c$(quote "$CB_REMOTE_COPY_SCRIPT" cb-remote "$remoteFolder")" < /dev/null | tar -xzf - -C "$CB_REMOTE_TEMP/result"
+	[ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = "00" ] || return 1
+
+	result=0
+	{ findBuildFolders; (cd "$CB_REMOTE_TEMP/result" && findBuildFolders); } | LC_ALL=C sort -u > "$CB_REMOTE_TEMP/folders"
+	while IFS= read -r folder; do
+		folder="${folder#./}"
+		# part of a folder name with a line break
+		case "/$folder" in */build|*/target) ;; *) continue ;; esac
+		isProjectOutput "$folder" || continue
+		if ! isReplaceable "$folder"; then
+			[ -d "$CB_REMOTE_TEMP/result/$folder" ] && echo "${CB_LINEHEADER}$folder has files that git does not ignore, it is not replaced." >&2 && result=1
+			continue
+		fi
+		if ! rm -rf "./$folder"; then
+			echo "${CB_LINEHEADER}Could not remove the old $folder, is a file in use?" >&2
+			return 1
+		fi
+		if [ -d "$CB_REMOTE_TEMP/result/$folder" ]; then
+			mkdir -p "$(dirname "./$folder")" && cp -R "$CB_REMOTE_TEMP/result/$folder" "./$folder" || return 1
+		fi
+	done < "$CB_REMOTE_TEMP/folders"
+	return $result
+}
+
+
+#########################################################################
+# main
+#########################################################################
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-h|--help)	printUsage; exit 0 ;;
+		--host)		shift; [ -z "$1" ] && endWithError "Missing value of --host."; CB_REMOTE_HOST="$1"; CB_REMOTE_ENABLED=true ;;
+		-w|--worktree)	CB_REMOTE_WORKTREE=true ;;
+		--no-copy)	CB_REMOTE_COPY=false ;;
+		*)			break ;;
+	esac
+	shift
+done
+
+for arg in "$@"; do [ "$arg" = "--stop" ] && CB_REMOTE_STOP=true; done
+[ "$CB_REMOTE_STOP" = "true" ] && [ $# -gt 1 ] && endWithError "--stop can not be combined with other parameters of cb."
+
+checkParameters "$@"
+if [ "$CB_REMOTE_ENABLED" != "true" ] || [ -z "$CB_REMOTE_HOST" ]; then
+	command -v cb >/dev/null 2>&1 || endWithError "cb not found."
+	echo "${CB_LINEHEADER}Local build, a remote build needs CB_REMOTE_ENABLED=true and CB_REMOTE_HOST." >&2
+	exec cb "$@"
+fi
+case "$CB_REMOTE_HOST" in -*) endWithError "Invalid remote computer $CB_REMOTE_HOST." ;; esac
+# ssh knows a port only in the form ssh://user@host:port; more than one colon is an IPv6 address
+hostWithPort='^([^/:]+|[^/:]*\[[^]/]+\]):[0-9]+$'
+[[ "$CB_REMOTE_HOST" =~ $hostWithPort ]] && CB_REMOTE_HOST="ssh://$CB_REMOTE_HOST"
+projectPath=$(git rev-parse --show-prefix 2>/dev/null) || endWithError "$PN needs a git repository."
+cd "$(git rev-parse --show-toplevel)" || endWithError "Could not find the root of the git repository."
+gitDir=$(cd "$(git rev-parse --git-dir)" && pwd)
+localRoot=$(pwd -W 2>/dev/null || pwd)
+
+CB_REMOTE_TEMP=$(mktemp -d "$gitDir/cb-remote.XXXXXXXX") || endWithError "Could not create a temporary folder."
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# one remote folder per local folder; its name stays the name of the project
+remoteName="$(printf '%s' "$(hostname)$localRoot" | cksum | cut -d ' ' -f 1)/$(basename "$localRoot")"
+remoteFolder="$CB_REMOTE_PATH/$remoteName"
+# cb selects the organization config by the url; without user and password
+gitUrl=$(git config --get remote.origin.url | sed 's|^\([a-zA-Z]*://\)[^/]*@|\1|')
+
+sshOptions="-o ServerAliveInterval=30"
+# without a terminal nobody can answer a question of ssh
+[ -t 0 ] || sshOptions="$sshOptions -o BatchMode=yes"
+# no warning about the key exchange of an older server in the build output, if this ssh knows the option
+$CB_REMOTE_SSH -G -o WarnWeakCrypto=no "$CB_REMOTE_HOST" >/dev/null 2>&1 </dev/null && sshOptions="$sshOptions -o WarnWeakCrypto=no"
+
+if [ "$CB_REMOTE_STOP" = "true" ]; then
+	echo "${CB_LINEHEADER}Stop gradle on $CB_REMOTE_HOST." >&2
+	runRemote "bash -lc$(quote "$CB_REMOTE_STOP_SCRIPT" cb-remote "$remoteFolder" "$projectPath")" </dev/null
+	errorCode=$?
+	[ "$errorCode" -eq 255 ] && endWithError "Connection to $CB_REMOTE_HOST failed or was lost."
+	[ "$errorCode" -eq "$CB_REMOTE_NOT_STARTED" ] && errorCode=1
+	exit "$errorCode"
+fi
+
+tree=$(createTree)
+[ -z "$tree" ] && endWithError "Could not read the files from git, is there an unresolved merge conflict?"
+if [ "$CB_REMOTE_WORKTREE" = "true" ]; then
+	echo "${CB_LINEHEADER}Remote build on $CB_REMOTE_HOST (all local files)." >&2
+else
+	echo "${CB_LINEHEADER}Remote build on $CB_REMOTE_HOST (staged files)." >&2
+	[ -n "$(git diff --name-only 2>/dev/null)$(git ls-files --others --exclude-standard)" ] && echo "${CB_LINEHEADER}Not staged changes are not built, use --worktree to include them." >&2
+fi
+[ "$(git ls-tree -r -z --name-only "$tree" | tr -cd '\n' | wc -c)" -eq 0 ] || endWithError "File names with a line break are not supported."
+[ -f .gitmodules ] && echo "${CB_LINEHEADER}Git submodules are not copied." >&2
+git grep -q export-ignore "$tree" -- '*.gitattributes' 2>/dev/null && echo "${CB_LINEHEADER}Files with the git attribute export-ignore are not copied." >&2
+
+# stdout and stderr stay separated; if both go to the same place (terminal, 2>&1)
+# they are joined remotely, otherwise the order of the lines gets lost
+oneOutput=false
+[ /dev/fd/1 -ef /dev/fd/2 ] && oneOutput=true
+
+# colors only in a terminal; the usual variables CLICOLOR_FORCE and NO_COLOR change it
+color=false
+[ -t 1 ] && color=true
+[ -n "$CLICOLOR_FORCE" ] && [ "$CLICOLOR_FORCE" != "0" ] && color=true
+[ -n "$NO_COLOR" ] && color=false
+{ build "$@" 2>&1 >&3 | localPaths >&2; } 3>&1 | localPaths
+errorCode=$(cat "$CB_REMOTE_TEMP/status" 2>/dev/null)
+[ -z "$errorCode" ] && errorCode=1
+[ "$errorCode" -eq 255 ] && endWithError "Connection to $CB_REMOTE_HOST failed or was lost, the build folders are not updated."
+[ "$errorCode" -eq "$CB_REMOTE_NOT_STARTED" ] && endWithError "Remote build not started."
+
+if [ "$CB_REMOTE_COPY" = "true" ] && ! copyBuildFolders; then
+	echo "${CB_LINEHEADER}Could not copy the build folders back, the local ones are incomplete or old." >&2
+	[ "$errorCode" -eq 0 ] && errorCode=1
+fi
+exit "$errorCode"
+
+
+#########################################################################
+#  EOF
+#########################################################################

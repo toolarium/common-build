@@ -58,6 +58,19 @@ assertNotEmpty() {
 SIMPLE_JSON='{"name":"common-build","version":"1.0.0","active":true}'
 NESTED_JSON='{"project":{"name":"common-build","version":"1.0.0","config":{"debug":false,"timeout":30}}}'
 ARRAY_JSON='{"tools":[{"name":"java","version":"21"},{"name":"gradle","version":"8.5"},{"name":"node","version":"20"}]}'
+# structure of https://api.adoptium.net/v3/assets/latest/21/hotspot; the jdk for linux x64 is neither the first nor the last entry
+RELEASE_JSON='[
+    {"binary": {"architecture": "x64", "image_type": "jre", "os": "linux", "package": {"link": "https://host/jre_x64_linux.tar.gz", "name": "jre_x64_linux.tar.gz", "size": 1}}, "version": {"major": 21, "semver": "21.0.1+1"}},
+    {"binary": {"architecture": "x64", "image_type": "jdk", "os": "linux", "package": {"link": "https://host/jdk_x64_linux.tar.gz", "name": "jdk_x64_linux.tar.gz", "size": 2}}, "version": {"major": 21, "semver": "21.0.1+2"}},
+    {"binary": {"architecture": "x64", "image_type": "jdk", "os": "windows", "package": {"link": "https://host/jdk_x64_windows.zip", "name": "jdk_x64_windows.zip", "size": 3}}, "version": {"major": 21, "semver": "21.0.1+3"}}
+]'
+
+# structure of https://api.github.com/repos/toolarium/common-build/releases
+TAG_JSON='[
+    {"tag_name": "v1.3.0", "prerelease": true, "tarball_url": "https://host/v1.3.0"},
+    {"tag_name": "v1.2.1", "prerelease": false, "tarball_url": "https://host/v1.2.1"},
+    {"tag_name": "v1.2.0", "prerelease": false, "tarball_url": "https://host/v1.2.0"}
+]'
 
 #########################################################################
 # tests
@@ -189,6 +202,36 @@ test_filter_does_not_crash() {
 	assertEquals "0" "$exitCode" "exit code 0 with --filter"
 }
 
+# run the lookup of bin/packages/java/java.sh: filter a list by nested keys, then read values of the result
+checkFilterNestedKeys() {
+	local cbJson="$1" label="$2" filtered
+	filtered=$(echo "$RELEASE_JSON" | "$cbJson" --filter binary.architecture=x64 --filter binary.image_type=jdk --filter binary.os=linux 2>&1)
+	assertEquals "jdk_x64_linux.tar.gz" "$(echo "$filtered" | "$cbJson" --value --name binary.package.name)" "$label nested filter selects the package name"
+	assertEquals "https://host/jdk_x64_linux.tar.gz" "$(echo "$filtered" | "$cbJson" --value --name binary.package.link)" "$label nested filter selects the package link"
+	assertEquals "21.0.1+2" "$(echo "$filtered" | "$cbJson" --value --name version.semver)" "$label nested filter selects the version"
+}
+
+test_filter_nested_keys() {
+	echo "TEST: cb-json --filter with nested keys without jq"
+	checkFilterNestedKeys "$CB_JSON_NOJQ" "[no jq]"
+	output=$(echo "$RELEASE_JSON" | "$CB_JSON_NOJQ" --filter binary.os=none 2>&1)
+	assertEquals "" "$output" "[no jq] no match gives an empty result"
+}
+
+# run the lookup of bin/cb-install: the value is a regular expression and ends with a quote
+checkFilterRelease() {
+	local cbJson="$1" label="$2" release
+	for release in 1.2.0 v1.2.0; do
+		assertEquals "https://host/v1.2.0" "$(echo "$TAG_JSON" | "$cbJson" --filter "prerelease=false" --filter "tag_name=(v)?$release\"" --value --name tarball_url 2>&1)" "$label release $release selects the download url"
+	done
+	assertEquals "v1.2.1" "$(echo "$TAG_JSON" | "$cbJson" --filter "prerelease=false" --value --name tag_name 2>&1)" "$label newest stable release"
+}
+
+test_filter_release() {
+	echo "TEST: cb-json --filter as used by cb-install without jq"
+	checkFilterRelease "$CB_JSON_NOJQ" "[no jq]"
+}
+
 test_format_multiline_input() {
 	echo "TEST: cb-json --format with multiline JSON input"
 	multiline_json=$(cat <<'JSONEOF'
@@ -231,7 +274,12 @@ if [ "$HAS_JQ" = "true" ]; then
 	sed 's/^JQ=$/JQ=jq/' "$CB_JSON" > "$CB_JSON_JQ"
 	chmod +x "$CB_JSON_JQ"
 fi
+# patched copy without the jq detection, to test the grep/awk fallback also if jq is installed
+CB_JSON_NOJQ=$(mktemp 2>/dev/null || echo "/tmp/cb-json-nojq-$$")
+sed '/^jq --help/d' "$CB_JSON" > "$CB_JSON_NOJQ"
+chmod +x "$CB_JSON_NOJQ"
 cleanup_jq_wrapper() {
+	rm -f "$CB_JSON_NOJQ" >/dev/null 2>&1
 	[ -n "$CB_JSON_JQ" ] && [ -f "$CB_JSON_JQ" ] && rm -f "$CB_JSON_JQ" >/dev/null 2>&1
 }
 trap cleanup_jq_wrapper EXIT
@@ -309,6 +357,16 @@ test_jq_value_simple() {
 	assertContains "1.0.0" "$output" "jq value extraction contains '1.0.0'"
 }
 
+test_jq_filter_nested_keys() {
+	echo "TEST: [jq] cb-json --filter with nested keys"
+	checkFilterNestedKeys "$CB_JSON_JQ" "[jq]"
+}
+
+test_jq_filter_release() {
+	echo "TEST: [jq] cb-json --filter as used by cb-install"
+	checkFilterRelease "$CB_JSON_JQ" "[jq]"
+}
+
 test_jq_format_multiline() {
 	echo "TEST: [jq] cb-json --format with multiline JSON"
 	multiline_json=$(cat <<'JSONEOF'
@@ -360,6 +418,8 @@ test_name_nested_object
 test_value_simple
 test_value_version
 test_filter_does_not_crash
+test_filter_nested_keys
+test_filter_release
 test_format_multiline_input
 test_no_arguments_formats
 
@@ -373,6 +433,8 @@ if [ "$HAS_JQ" = "true" ]; then
 	test_jq_name_nested_key
 	test_jq_name_deep_nested_key
 	test_jq_value_simple
+	test_jq_filter_nested_keys
+	test_jq_filter_release
 	test_jq_format_multiline
 	test_jq_no_arguments_formats
 else
@@ -384,6 +446,8 @@ else
 	skipTest "[jq] name nested key"
 	skipTest "[jq] name deep nested key"
 	skipTest "[jq] value simple"
+	skipTest "[jq] filter nested keys"
+	skipTest "[jq] filter release"
 	skipTest "[jq] format multiline"
 	skipTest "[jq] no arguments formats"
 fi

@@ -53,7 +53,7 @@ Open an [issue](https://github.com/toolarium/common-build/issues) using the feat
 1. Fork the repository and create a branch from `master`.
 2. Make your changes following the coding conventions below.
 3. Add or update tests for your changes (see below).
-4. Update `CHANGELOG.md` under the `[Unreleased]` section.
+4. Update `CHANGELOG.md` in the section of the version in the `VERSION` file (there is no `[Unreleased]` section).
 5. Ensure all tests pass.
 6. Submit a pull request.
 

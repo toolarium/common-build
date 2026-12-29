@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+
+#########################################################################
+#
+# cb-remote-test
+#
+# Tests for cb-remote. No network: a fake ssh runs the remote commands
+# locally with another home folder, and a fake cb replaces the build.
+#
+#########################################################################
+
+SCRIPT_DIR=$(cd -- "$(dirname "$0")" 2>/dev/null && pwd)
+# always use the source tree (ignore any pre-set CB_HOME)
+SRC_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
+CB_REMOTE="$SRC_ROOT/bin/cb-remote"
+TEST_DIR="/tmp/cb-remote-test-$$"
+REMOTE_HOME="$TEST_DIR/remote-home"
+PROJECT="$TEST_DIR/my project"
+PASS=0
+FAIL=0
+unset CB_REMOTE_HOST CB_REMOTE_PATH CB_REMOTE_ENABLED CLICOLOR_FORCE NO_COLOR CB_INTEGRATION_ENABLED CB_VULNERABILITY_SCANNER_ENABLED CB_VULNERABILITY_SCANNER_ABORT CB_BUILD_ALWAYS_DOCKER_IMAGE
+unset ENV_NAME BASE_URL TESTCASE CB_CUSTOM_CONFIG
+
+#########################################################################
+# assertion helpers
+#########################################################################
+assertEquals() {
+	local expected="$1" actual="$2" msg="$3"
+	if [ "$expected" = "$actual" ]; then
+		PASS=$((PASS+1))
+		echo "  PASS: $msg"
+	else
+		FAIL=$((FAIL+1))
+		echo "  FAIL: $msg (expected [$expected], got [$actual])"
+	fi
+}
+
+assertContains() {
+	local text="$1" expected="$2" msg="$3"
+	case "$text" in
+		*"$expected"*) PASS=$((PASS+1)); echo "  PASS: $msg" ;;
+		*) FAIL=$((FAIL+1)); echo "  FAIL: $msg (missing [$expected] in [$text])" ;;
+	esac
+}
+
+#########################################################################
+# setup / teardown
+#########################################################################
+setup() {
+	rm -rf "$TEST_DIR"
+	mkdir -p "$REMOTE_HOME/devtools/bin" "$PROJECT/module/src/build" "$PROJECT/build/old"
+
+	# the last parameter is the remote command
+	cat > "$TEST_DIR/ssh" <<EOF
+#!/usr/bin/env bash
+for last in "\$@"; do host="\$previous"; previous="\$last"; done
+echo "\$host" > "$TEST_DIR/ssh-host"
+[ "\$1" = "-G" ] && exit 1
+[ -f "$TEST_DIR/offline" ] && exit 255
+# without the PATH of the user: an installed cb must not be found
+cd "$REMOTE_HOME" && PATH="$TEST_DIR/remote-bin:$(dirname "$(command -v git)"):/usr/bin:/bin" HOME="$REMOTE_HOME" CB_HOME="" bash -c "\$last"
+EOF
+	# the remote computer is a linux with GNU tar
+	mkdir -p "$TEST_DIR/remote-bin"
+	if [ "$HAS_GNU_TAR" = "false" ]; then
+		printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v gtar)" > "$TEST_DIR/remote-bin/tar"
+		chmod +x "$TEST_DIR/remote-bin/tar"
+	fi
+	echo "export PATH=\"$REMOTE_HOME/devtools/bin:\$PATH\"" > "$REMOTE_HOME/.bash_profile"
+	cat > "$REMOTE_HOME/devtools/bin/cb" <<'EOF'
+#!/usr/bin/env bash
+for arg in "$@"; do echo "arg[$arg]"; done
+echo "content[$(cat a.txt)] url[$(git config --get remote.origin.url)] stdin[$(cat)]"
+echo "files[$(find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | tr '\n' ' ')]"
+echo "term[$TERM] value[$CB_TEST_VALUE2]"
+echo "integration[$CB_INTEGRATION_ENABLED] scanner[$CB_VULNERABILITY_SCANNER_ENABLED] image[$CB_BUILD_ALWAYS_DOCKER_IMAGE] abort[$CB_VULNERABILITY_SCANNER_ABORT] env[$ENV_NAME] url[$BASE_URL] case[$TESTCASE] config[$CB_CUSTOM_CONFIG]"
+printf 'color \033[36m%s\033[0m\n' "$PWD/a.txt"
+echo "at file://$PWD/a.txt and $PWD/b.txt"
+echo "classpath $PWD/a.jar:$PWD/b.jar"
+printf '%s\n' "json $PWD/a.txt\\n$PWD/b.txt mirror $PWD/gcov$PWD/c"
+echo "error in $PWD/a.txt" >&2
+[ "$1" = "clean" ] && rm -rf build module/build && exit 0
+[ "$1" = "code255" ] && exit 255
+mkdir -p build/reports module/build
+echo "remote" > build/reports/result.txt
+echo "module" > module/build/result.txt
+[ "$1" = "fail" ] && exit 3
+printf 'no line break'
+exit 0
+EOF
+	chmod +x "$TEST_DIR/ssh" "$REMOTE_HOME/devtools/bin/cb"
+
+	cd "$PROJECT" || exit 1
+	git init -q .
+	git config core.autocrlf false
+	git config remote.origin.url "https://user:inv@ented@example.com/my/project.git"
+	echo "build/" > .gitignore
+	echo "/module/src/build/x" >> .gitignore
+	echo "staged" > a.txt
+	echo "stale" > build/old/stale.txt
+	echo "source" > module/src/Main.txt
+	echo "gradle" > build.gradle
+	echo "gradle" > module/build.gradle
+	mkdir -p tools/build
+	echo "tool" > tools/build/x.sh
+	git add .gitignore a.txt build.gradle module/build.gradle module/src/Main.txt
+	git add -f tools/build/x.sh
+	echo "changed tool" > tools/build/x.sh
+	echo "changed" > a.txt
+	echo "new" > untracked.txt
+	CB_REMOTE_SSH="$TEST_DIR/ssh"
+	CB_REMOTE_HOST="user@invented"
+	CB_REMOTE_ENABLED=true
+	export CB_REMOTE_SSH CB_REMOTE_HOST CB_REMOTE_ENABLED
+
+	# a fake local cb, so that an installed one is never started
+	mkdir -p "$TEST_DIR/local-bin"
+	printf '#!/usr/bin/env bash\necho "local[$*]"\nexit 4\n' > "$TEST_DIR/local-bin/cb"
+	chmod +x "$TEST_DIR/local-bin/cb"
+	PATH="$TEST_DIR/local-bin:$PATH"
+}
+
+teardown() {
+	cd / && rm -rf "$TEST_DIR"
+}
+
+run() {
+	output=$("$CB_REMOTE" "$@" 2>"$TEST_DIR/stderr" </dev/null)
+	exitCode=$?
+	errorOutput=$(cat "$TEST_DIR/stderr")
+}
+
+#########################################################################
+# tests
+#########################################################################
+test_parameters() {
+	echo "TEST: parameters"
+	run --help
+	assertContains "$output" "usage: cb-remote" "help output"
+	CB_REMOTE_HOST="" run test
+	assertEquals "local[test] 4" "$output $exitCode" "missing host: local build"
+	assertContains "$errorOutput" "CB_REMOTE_HOST" "local build explained"
+	for enabled in "" false yes; do
+		CB_REMOTE_ENABLED="$enabled" run --worktree test
+		assertEquals "local[test] 4" "$output $exitCode" "CB_REMOTE_ENABLED=$enabled: local build"
+	done
+	CB_REMOTE_ENABLED="" run release
+	assertEquals "1" "$exitCode" "release refused also locally"
+	run release
+	assertEquals "1" "$exitCode" "release refused"
+	run publishToMavenLocal
+	assertEquals "1" "$exitCode" "publish refused"
+	run :module:pTML
+	assertEquals "1" "$exitCode" "short name of a publish task refused"
+	for task in deploy aP cARR PUBLISH uploadArchives rel; do
+		run "$task"
+		assertEquals "1" "$exitCode" "$task refused"
+	done
+	run --setenv
+	assertEquals "1" "$exitCode" "--setenv refused"
+	run --host "-oProxyCommand=x"
+	assertEquals "1" "$exitCode" "option as host refused"
+	assertEquals "" "$(ls -A "$REMOTE_HOME/cb-remote" 2>/dev/null)" "nothing was copied"
+}
+
+test_staged() {
+	echo "TEST: staged files are built"
+	run test --tests "Release Test's *"
+	assertEquals "0" "$exitCode" "exit code 0"
+	assertContains "$output" "content[staged]" "staged content"
+	assertContains "$output" "arg[Release Test's *]" "parameter with quote, space and wildcard"
+	assertContains "$output" "files[./.gitignore ./a.txt ./build.gradle ./module/build.gradle ./module/src/Main.txt ./tools/build/x.sh ]" "only staged files"
+	assertContains "$output" "url[https://example.com/my/project.git]" "url without user and password"
+	assertContains "$errorOutput" "Not staged changes are not built" "hint for not staged changes"
+	assertEquals "arg[test]" "${output%%$'\n'*}" "stdout has only the output of cb"
+	"$CB_REMOTE" 2>/dev/null </dev/null > "$TEST_DIR/stdout"
+	assertEquals "0" "$(tail -c 5 "$TEST_DIR/stdout" | wc -l | tr -d ' ')" "no line break added at the end"
+	localRoot=$(pwd -W 2>/dev/null || pwd)
+	assertContains "$output" "and $localRoot/b.txt" "local path in the output"
+	assertContains "$output" "file:///${localRoot#/}/a.txt" "local path in a file url"
+	assertContains "$output" "json $localRoot/a.txt\\n$localRoot/b.txt mirror $localRoot/gcov$localRoot/c" "paths next to other text"
+	assertEquals "error in $localRoot/a.txt" "$(tail -n 1 "$TEST_DIR/stderr")" "stderr is separated, with the local path"
+	assertContains "$output" "color "$'\033'"[36m$localRoot/a.txt"$'\033'"[0m" "local path in a colored text"
+	assertContains "$output" "term[dumb]" "no colors without a terminal"
+	CLICOLOR_FORCE=1 run
+	assertContains "$output" "term[xterm-256color]" "colors with CLICOLOR_FORCE"
+	NO_COLOR=1 CLICOLOR_FORCE=1 run
+	assertContains "$output" "term[dumb]" "no colors with NO_COLOR"
+	{ "$CB_REMOTE" </dev/null 2>&3 | cat > "$TEST_DIR/stdout"; } 3>&1 | cat > "$TEST_DIR/stderr"
+	assertEquals "0 1" "$(grep -c "error in" "$TEST_DIR/stdout") $(grep -c "error in" "$TEST_DIR/stderr")" "two pipes stay separated"
+	joined=$("$CB_REMOTE" 2>&1 </dev/null)
+	assertContains "$joined" "$localRoot/c"$'\n'"error in $localRoot/a.txt"$'\n'"no line break" "order of stdout and stderr in one output"
+	assertEquals "remote" "$(cat build/reports/result.txt 2>/dev/null)" "build folder copied back"
+	assertEquals "module" "$(cat module/build/result.txt 2>/dev/null)" "build folder of a module copied back"
+	assertEquals "missing" "$([ -e build/old/stale.txt ] && echo found || echo missing)" "old local result removed"
+	assertContains "$output" "classpath $localRoot/a.jar:$localRoot/b.jar" "two paths without a space"
+	assertEquals "changed" "$(cat a.txt)" "local file unchanged"
+	assertEquals "changed tool" "$(cat tools/build/x.sh)" "local file in another folder named build unchanged"
+	assertEquals "" "$(ls -d .git/cb-remote.* 2>/dev/null)" "temporary folder removed"
+}
+
+test_worktree() {
+	echo "TEST: --worktree builds all local files"
+	stagedBefore=$(git ls-files -s)
+	CB_REMOTE_ENABLED="" run --host user@invented --worktree
+	assertContains "$output" "content[changed]" "changed content"
+	assertContains "$output" "./untracked.txt" "untracked file"
+	assertEquals "$stagedBefore" "$(git ls-files -s)" "staged files unchanged"
+	run -w test -w
+	assertContains "$output" "content[changed]" "changed content with -w"
+	assertContains "$output" "arg[test]"$'\n'"arg[-w]"$'\n' "-w after the task is passed to cb"
+	run
+	case "$output" in *untracked.txt*) result=found ;; *) result=missing ;; esac
+	assertEquals "missing" "$result" "file removed in the next staged build"
+	assertContains "$output" "./build/reports/result.txt" "remote build folder kept for the next build"
+}
+
+test_build_folders() {
+	echo "TEST: build folders"
+	git rm -q -f --cached tools/build/x.sh
+	run
+	case "$output" in *tools/build/x.sh*) result=found ;; *) result=missing ;; esac
+	assertEquals "missing" "$result" "file removed from git is not built any more"
+	assertEquals "changed tool" "$(cat tools/build/x.sh)" "its local copy is unchanged"
+	run clean
+	assertEquals "missing" "$([ -e build ] && echo found || echo missing)" "folder that does not exist remotely is removed locally"
+	assertEquals "changed tool" "$(cat tools/build/x.sh)" "another folder named build is kept"
+	run code255
+	assertEquals "1" "$exitCode" "exit code 255 of cb"
+	case "$errorOutput" in *Connection*) result=found ;; *) result=missing ;; esac
+	assertEquals "missing" "$result" "exit code 255 of cb is no lost connection"
+	mkdir build
+	echo "own" > build/own.txt
+	echo "module/build/" > .gitignore
+	run
+	assertEquals "own" "$(cat build/own.txt)" "folder that git does not ignore is kept"
+	assertContains "$errorOutput" "build has files that git does not ignore" "not ignored folder explained"
+	assertEquals "1" "$exitCode" "not ignored folder: exit code 1"
+	printf 'build/*\n!build/own.txt\n' > .gitignore
+	run
+	assertEquals "own" "$(cat build/own.txt)" "file excepted from the ignore rule is kept"
+	rm -rf build
+	mkdir Build
+	echo "tracked" > Build/x.txt
+	echo "build/" > .gitignore
+	git add -f Build/x.txt
+	run
+	assertEquals "tracked" "$(cat Build/x.txt)" "tracked folder in other upper and lower case is kept"
+	git rm -q -f -r --cached Build
+	rm -rf Build
+	run processResources
+	assertEquals "0" "$exitCode" "normal task with several words"
+	echo "build/" > .gitignore
+}
+
+test_bashrc() {
+	echo "TEST: cb is only set up in .bashrc"
+	mv "$REMOTE_HOME/.bash_profile" "$REMOTE_HOME/bash_profile"
+	# Git Bash creates a missing one, which loads .bashrc
+	echo "# empty" > "$REMOTE_HOME/.bash_profile"
+	{ echo "echo welcome"; echo "cat"; cat "$REMOTE_HOME/bash_profile"; echo "export CB_TEST_VALUE2=\"a 'b' \\\$c\""; } > "$REMOTE_HOME/.bashrc"
+	run
+	assertEquals "0" "$exitCode" "exit code 0"
+	assertContains "$output" "content[staged]" "sources are copied completely"
+	assertContains "$output" "value[a 'b' \$c]" "variables of .bashrc are used"
+	case "$output" in *welcome*) result=found ;; *) result=missing ;; esac
+	assertEquals "missing" "$result" "no output of .bashrc"
+	rm -f "$REMOTE_HOME/.bashrc"
+	run
+	assertContains "$errorOutput" "cb not found on the remote computer" "missing cb explained"
+	mv "$REMOTE_HOME/bash_profile" "$REMOTE_HOME/.bash_profile"
+}
+
+test_variables() {
+	echo "TEST: variables passed on to the build"
+	run test
+	assertContains "$output" "integration[] scanner[]" "nothing set"
+	CB_VULNERABILITY_SCANNER_ENABLED="it's \$x" run test "a b"
+	assertContains "$output" "integration[] scanner[it's \$x]" "one local value"
+	assertContains "$output" "arg[test]"$'\n'"arg[a b]"$'\n'"content" "parameters unchanged"
+	CB_INTEGRATION_ENABLED=1 CB_VULNERABILITY_SCANNER_ENABLED=2 CB_BUILD_ALWAYS_DOCKER_IMAGE=3 CB_VULNERABILITY_SCANNER_ABORT=4 ENV_NAME=5 BASE_URL="http://host/?a=b&c" TESTCASE="log(in|out) .*" run test
+	assertContains "$output" "integration[1] scanner[2] image[3] abort[4] env[5] url[http://host/?a=b&c] case[log(in|out) .*]" "all local values"
+	# the remote computer has own values, in the profile or in .bashrc
+	echo "export CB_INTEGRATION_ENABLED=remote CB_VULNERABILITY_SCANNER_ENABLED=remote" >> "$REMOTE_HOME/.bash_profile"
+	run test
+	assertContains "$output" "integration[remote] scanner[remote]" "remote values are used"
+	CB_INTEGRATION_ENABLED=false run test
+	assertContains "$output" "integration[false] scanner[remote]" "local value wins"
+	mv "$REMOTE_HOME/.bash_profile" "$REMOTE_HOME/.bashrc"
+	echo "# empty" > "$REMOTE_HOME/.bash_profile"
+	CB_INTEGRATION_ENABLED=true run test
+	assertContains "$output" "integration[true] scanner[remote]" "local value wins over .bashrc"
+}
+
+test_stop() {
+	echo "TEST: --stop"
+	run --stop
+	assertEquals "0" "$exitCode" "no remote build yet: exit code 0"
+	assertContains "$output" "nothing to stop" "no remote build yet explained"
+	assertEquals "missing" "$([ -e "$REMOTE_HOME/cb-remote" ] && echo found || echo missing)" "no remote folder created"
+	run
+	echo "old" > build/reports/result.txt
+	echo "next" > a.txt
+	git add a.txt
+	run --stop
+	assertEquals "0" "$exitCode" "exit code 0"
+	assertContains "$output" "arg[--stop]" "cb --stop is called remotely"
+	assertContains "$output" "content[staged]" "sources are not copied"
+	assertEquals "old" "$(cat build/reports/result.txt)" "build folder is not copied back"
+	run -w --stop
+	assertContains "$output" "arg[--stop]" "with an option of cb-remote"
+	run --stop test
+	assertEquals "1" "$exitCode" "not with another task"
+	CB_REMOTE_ENABLED="" run --stop
+	assertEquals "local[--stop] 4" "$output $exitCode" "local stop without CB_REMOTE_ENABLED"
+	touch "$TEST_DIR/offline"
+	run --stop
+	assertContains "$errorOutput" "Connection to user@invented failed" "no connection explained"
+}
+
+checkHost() {
+	run --host "$1" --no-copy
+	assertEquals "$2" "$(cat "$TEST_DIR/ssh-host")" "host $1"
+}
+
+test_host() {
+	echo "TEST: remote computer with and without a port"
+	checkHost "user@invented" "user@invented"
+	checkHost "user@192.0.2.1:223" "ssh://user@192.0.2.1:223"
+	checkHost "invented:223" "ssh://invented:223"
+	checkHost "ssh://user@invented:223" "ssh://user@invented:223"
+	checkHost "user@2001:db8::1" "user@2001:db8::1"
+	checkHost "user@[2001:db8::1]:223" "ssh://user@[2001:db8::1]:223"
+}
+
+test_failures() {
+	echo "TEST: failures"
+	run
+	echo "old" > build/reports/result.txt
+	run fail
+	assertEquals "3" "$exitCode" "exit code of cb"
+	assertEquals "remote" "$(cat build/reports/result.txt)" "result copied back after a failed build"
+	run --no-copy
+	echo "old" > build/reports/result.txt
+	run --no-copy
+	assertEquals "old" "$(cat build/reports/result.txt)" "--no-copy keeps the local result"
+	touch "$TEST_DIR/offline"
+	run
+	assertEquals "1" "$exitCode" "no connection: exit code 1"
+	assertContains "$errorOutput" "Connection to user@invented failed" "no connection explained"
+	assertEquals "old" "$(cat build/reports/result.txt)" "no connection: local result unchanged"
+	rm -f "$TEST_DIR/offline"
+	rm -f "$REMOTE_HOME"/cb-remote/*/*/.git/cb-remote
+	run
+	assertContains "$errorOutput" "was not created by cb-remote" "foreign remote folder refused"
+	assertEquals "1" "$exitCode" "foreign remote folder: exit code 1"
+	cd "$TEST_DIR" || exit 1
+	GIT_CEILING_DIRECTORIES="$TEST_DIR" run
+	assertContains "$errorOutput" "needs a git repository" "no git repository"
+}
+
+#########################################################################
+# main
+#########################################################################
+echo "Running cb-remote tests..."
+echo "Using: $CB_REMOTE"
+echo ""
+
+[ ! -x "$CB_REMOTE" ] && echo "ERROR: $CB_REMOTE not found or not executable" && exit 1
+
+# macOS has another tar, the tests simulate a linux computer
+HAS_GNU_TAR=true
+tar --version 2>/dev/null | grep -q "GNU tar" || HAS_GNU_TAR=false
+if [ "$HAS_GNU_TAR" = "false" ] && ! command -v gtar >/dev/null 2>&1; then
+	echo "SKIP: the tests need GNU tar (gtar)."
+	exit 0
+fi
+
+# each group has its own folder, so they run at the same time
+RESULT_DIR="$TEST_DIR"
+GROUPS_TO_RUN="test_parameters test_staged test_worktree test_build_folders test_bashrc test_variables test_stop test_host test_failures"
+mkdir -p "$RESULT_DIR"
+for group in $GROUPS_TO_RUN; do
+	(
+		TEST_DIR="$RESULT_DIR/$group"
+		REMOTE_HOME="$TEST_DIR/remote-home"
+		PROJECT="$TEST_DIR/my project"
+		setup
+		"$group"
+		echo "$PASS $FAIL" > "$RESULT_DIR/$group.result"
+	) > "$RESULT_DIR/$group.log" 2>&1 &
+done
+wait
+
+for group in $GROUPS_TO_RUN; do
+	cat "$RESULT_DIR/$group.log"
+	# a group that ended early counts as failed
+	groupPass=0
+	groupFail=1
+	[ -f "$RESULT_DIR/$group.result" ] && read -r groupPass groupFail < "$RESULT_DIR/$group.result"
+	PASS=$((PASS+groupPass))
+	FAIL=$((FAIL+groupFail))
+done
+teardown
+
+echo ""
+echo "Results: $PASS passed, $FAIL failed"
+[ $FAIL -eq 0 ] && exit 0 || exit 1

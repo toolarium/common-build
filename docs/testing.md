@@ -32,6 +32,7 @@ All test scripts live in `test/bin/` with cross-platform pairs (shell + `.bat`).
 | `cb-install-test` | `cb-install` bootstrap installer: `--help` and `--version` output validation |
 | `cb-install-e2e-test` | End-to-end `cb-install`: downloads a real release from GitHub into a sandbox, verifies artifacts, shell-profile modification, cleanup rules (.git, test/ removed; docs/ kept) |
 | `cb-filetail-test` | `cb-filetail` utility tests |
+| `cb-remote-test` | `cb-remote` utility with a fake ssh (no network): staged and local files, output, exit code, copy of the build folders, failures |
 
 
 ## How the sandbox works

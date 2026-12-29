@@ -106,6 +106,9 @@ jobs:
       - name: cb-container-test
         run: test/bin/cb-container-test
 
+      - name: cb-remote-test
+        run: test/bin/cb-remote-test
+
 
   #######################################################################
   # macOS - shell test scripts (test/bin/*)
@@ -182,6 +185,9 @@ jobs:
 
       - name: cb-container-test
         run: test/bin/cb-container-test
+
+      - name: cb-remote-test
+        run: test/bin/cb-remote-test
 
 
   #######################################################################
@@ -287,4 +293,8 @@ jobs:
       - name: cb-container-test.bat
         shell: cmd
         run: test\bin\cb-container-test.bat
+
+      - name: cb-remote-test.bat
+        shell: cmd
+        run: test\bin\cb-remote-test.bat
 

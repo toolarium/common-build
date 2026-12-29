@@ -62,43 +62,94 @@ formatJson() {
 
 
 #########################################################################
+# Select the first array element which matches all element filters. The
+# filter key is the path inside the element, e.g. binary.os:linux.
+# A single object is handled like an array with one element.
+#########################################################################
+filterJsonElement() {
+	# one json token per line, the awk part only has to track the structure
+	grep -Eo '"([^"\\]|\\.)*"|[][{}:,]|[^][{}:,"[:space:]]+' | CB_JSON_FILTER="$elementFilter" $AWK '
+		function currentPath(   i, p) {
+			p = ""
+			for (i = base + 1; i <= depth; i++) {
+				p = p (p == "" ? "" : ".") (type[i] == "{" ? key[i] : "[]")
+			}
+			return p
+		}
+		function checkValue(value,   i, p) {
+			p = currentPath()
+			for (i = 1; i <= count; i++) {
+				if (p == name[i] && (expected[i] ~ /[(?+[]/ ? value ~ expected[i] : value "" == expected[i] "")) {
+					matched[i] = 1
+				}
+			}
+		}
+		function endElement(   i, ok) {
+			ok = 1
+			for (i = 1; i <= count; i++) {
+				if (!(i in matched)) ok = 0
+				delete matched[i]
+			}
+			if (ok) { print element; found = 1 }
+			element = ""
+		}
+		BEGIN {
+			count = split(ENVIRON["CB_JSON_FILTER"], filter, " ")
+			for (i = 1; i <= count; i++) {
+				pos = index(filter[i], ":")
+				name[i] = substr(filter[i], 1, pos - 1)
+				expected[i] = substr(filter[i], pos + 1)
+				# cb-install ends the value with a quote, as in the jq part it is ignored
+				sub(/"$/, "", expected[i])
+			}
+			depth = 0; base = 0; found = 0; element = ""
+		}
+		found { next }
+		NR == 1 && $0 == "[" { base = 1; depth = 1; type[1] = "["; next }
+		depth == base && ($0 == "," || $0 == "]") { next }
+		{ element = element $0 ($0 == ":" ? " " : "") }
+		$0 == "{" || $0 == "[" { depth++; type[depth] = $0; key[depth] = ""; isKey = ($0 == "{"); next }
+		$0 == "}" || $0 == "]" { depth--; isKey = 0; if (depth == base) endElement(); next }
+		$0 == "," { isKey = (type[depth] == "{"); next }
+		$0 == ":" { isKey = 0; next }
+		{
+			token = $0
+			if (token ~ /^"/) token = substr(token, 2, length(token) - 2)
+			if (isKey) key[depth] = token
+			else if (depth > base) checkValue(token)
+			else element = ""
+		}'
+}
+
+
+#########################################################################
 # Cut from a json output an element
 #########################################################################
 cutJsonElement() {
+	# array & filter
+	if [ -z "$tagElementFilter" ]; then
+		filterJsonElement | formatJson
+		return
+	fi
+
 	#| sed -e 's/^[\ ]*//g' 
 	#| grep -E -v \"^[[:space:]]*\$\" 
 	# linux only: prepareResult="$(formatJson | grep -E -v \"^[[:space:]]*$\" | sed -e ':a' -e 'N;$!ba' -e 's/\n/\t/g')"
 	# linux and osx:
 	prepareResult="$(formatJson | grep -E -v \"^[[:space:]]*$\" | sed -e ':a' -e 'N;$!ba' | tr '\n' '\t')"
-	if [ -n "$tagElementFilter" ]; then	
-		#result=$(echo "$prepareResult" | grep -Po "\"$tagElementFilter\":.*" | formatJson | sed '/^ }/,$d')
-		result=$(echo "$prepareResult" | $AWK  "match(\$0,/\"$tagElementFilter\":.*/){print substr(\$0,RSTART)}" | formatJson | sed '/^ }/,$d')
-		secondLine=$(echo "$result" | sed -n '2p'|sed 's/ //')
-		if [ "$secondLine" = "{" ]; then
-			echo "$result" && echo " }"
-		else
-			# simple key / value
-			result=$(echo "$result" | sed -n '1p' | sed 's/,[ ]*$//')
-			if [ "$returnValue" = "true" ]; then
-				echo "$result" | $AWK -F\": '{print $2}' | $AWK -F\" '{print $2}'
-			else
-				echo "$result"
-			fi
-		fi		
+	#result=$(echo "$prepareResult" | grep -Po "\"$tagElementFilter\":.*" | formatJson | sed '/^ }/,$d')
+	result=$(echo "$prepareResult" | $AWK  "match(\$0,/\"$tagElementFilter\":.*/){print substr(\$0,RSTART)}" | formatJson | sed '/^ }/,$d')
+	secondLine=$(echo "$result" | sed -n '2p'|sed 's/ //')
+	if [ "$secondLine" = "{" ]; then
+		echo "$result" && echo " }"
 	else
-		# array & filter
-		# linux-only: prepareFilterResult=$(echo "$prepareResult" | sed 's/    {\t        "/\n{"/g')
-		# linux and osx:
-		prepareFilterResult=$(echo "$prepareResult" | sed 's/    {'$'\t''        "/\n{"/g')
-
-		for i in $elementFilter; do		
-			filterString="\"${i%:*}\": (\")?${i#*:}(\")?" 
-			prepareResult=$(echo "$prepareFilterResult" | grep -E "$filterString")
-			prepareFilterResult="$prepareResult"
-		done			
-		# linux only: echo "$prepareFilterResult" | sed 's/\t/\n/g' | sed 's/,[ ]*$//' | formatJson
-		# linux and osx:
-		echo "$prepareFilterResult" | tr '\t' '\n' | sed 's/,[ ]*$//' | formatJson
+		# simple key / value
+		result=$(echo "$result" | sed -n '1p' | sed 's/,[ ]*$//')
+		if [ "$returnValue" = "true" ]; then
+			echo "$result" | $AWK -F\": '{print $2}' | $AWK -F\" '{print $2}'
+		else
+			echo "$result"
+		fi
 	fi
 }
 
