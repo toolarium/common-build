@@ -375,12 +375,26 @@ test_force_flag() {
 #########################################################################
 # settings.gradle auto-detection tests
 #########################################################################
+
+# _scanProject <dir>
+# Runs --scan in a project directory with a mock runtime without images and a
+# mock trivy, so the test needs neither: the output names the resolved project.
+_scanProject() {
+	local mockbin="$1/mockbin" tool
+	mkdir -p "$mockbin"
+	for tool in docker nerdctl trivy; do
+		printf '#!/usr/bin/env bash\nexit 0\n' > "$mockbin/$tool"
+		chmod +x "$mockbin/$tool"
+	done
+	(cd "$1" && PATH="$mockbin:$PATH" "$CT" --scan 2>&1)
+}
+
 test_settings_gradle_single_quotes() {
 	echo "TEST: settings.gradle with single quotes"
 	tmpdir=$(mktemp -d 2>/dev/null || echo "/tmp/cb-ct-sg1-$$")
 	mkdir -p "$tmpdir"
 	echo "rootProject.name = 'my-gradle-project'" > "$tmpdir/settings.gradle"
-	output=$(cd "$tmpdir" && "$CT" --scan 2>&1)
+	output=$(_scanProject "$tmpdir")
 	assertContains "my-gradle-project" "$output" "resolves single-quoted project name"
 	rm -rf "$tmpdir"
 }
@@ -390,7 +404,7 @@ test_settings_gradle_double_quotes() {
 	tmpdir=$(mktemp -d 2>/dev/null || echo "/tmp/cb-ct-sg2-$$")
 	mkdir -p "$tmpdir"
 	printf 'rootProject.name = "my-dq-project"\n' > "$tmpdir/settings.gradle"
-	output=$(cd "$tmpdir" && "$CT" --scan 2>&1)
+	output=$(_scanProject "$tmpdir")
 	assertContains "my-dq-project" "$output" "resolves double-quoted project name"
 	rm -rf "$tmpdir"
 }
@@ -400,7 +414,7 @@ test_settings_gradle_no_spaces() {
 	tmpdir=$(mktemp -d 2>/dev/null || echo "/tmp/cb-ct-sg3-$$")
 	mkdir -p "$tmpdir"
 	echo "rootProject.name='compact-name'" > "$tmpdir/settings.gradle"
-	output=$(cd "$tmpdir" && "$CT" --scan 2>&1)
+	output=$(_scanProject "$tmpdir")
 	assertContains "compact-name" "$output" "resolves name without spaces"
 	rm -rf "$tmpdir"
 }
@@ -410,7 +424,7 @@ test_settings_gradle_tabs() {
 	tmpdir=$(mktemp -d 2>/dev/null || echo "/tmp/cb-ct-sg4-$$")
 	mkdir -p "$tmpdir"
 	printf "rootProject.name\t=\t'tabbed-project'\n" > "$tmpdir/settings.gradle"
-	output=$(cd "$tmpdir" && "$CT" --scan 2>&1)
+	output=$(_scanProject "$tmpdir")
 	assertContains "tabbed-project" "$output" "resolves name with tabs"
 	rm -rf "$tmpdir"
 }

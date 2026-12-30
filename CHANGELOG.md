@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.2.3] - 2026-12-30
 ### Fixed
 - `cb-project-test` / `cb-project-test.bat`: the test failed for the project type `organization-config`, although the project was created correctly.
+- `cb-container-test` / `cb-container-test.bat`: the `settings.gradle` tests failed if trivy is not installed.
 
 ## [1.2.2] - 2026-12-30
 ### Added

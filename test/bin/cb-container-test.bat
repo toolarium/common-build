@@ -470,6 +470,18 @@ goto :eof
 
 
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+:RESOLVE_PROJECT
+:: %1 = project directory, %2 = output file
+:: The output names the project resolved from settings.gradle. Uses --stop,
+:: because --scan ends before it names the image if trivy is not installed.
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+pushd "%~1"
+call "%CT%" --stop > "%~2" 2>&1
+popd
+goto :eof
+
+
+:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :TEST_SETTINGS_GRADLE_SINGLE_QUOTES
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 echo TEST: settings.gradle with single quotes
@@ -477,9 +489,7 @@ set "SGDIR=%TEMP%\cbct-sg1-%RANDOM%"
 mkdir "%SGDIR%" >nul 2>nul
 echo rootProject.name = 'my-gradle-project' > "%SGDIR%\settings.gradle"
 set "OUT=%TEMP%\cbct-sg1out-%RANDOM%.txt"
-pushd "%SGDIR%"
-call "%CT%" --scan > "%OUT%" 2>&1
-popd
+call :RESOLVE_PROJECT "%SGDIR%" "%OUT%"
 call :ASSERT_OUTPUT_CONTAINS "my-gradle-project" "%OUT%" "resolves single-quoted project name"
 del /f /q "%OUT%" >nul 2>nul
 if exist "%SGDIR%" rmdir /s /q "%SGDIR%" >nul 2>nul
@@ -494,9 +504,7 @@ set "SGDIR=%TEMP%\cbct-sg2-%RANDOM%"
 mkdir "%SGDIR%" >nul 2>nul
 echo rootProject.name = "my-dq-project" > "%SGDIR%\settings.gradle"
 set "OUT=%TEMP%\cbct-sg2out-%RANDOM%.txt"
-pushd "%SGDIR%"
-call "%CT%" --scan > "%OUT%" 2>&1
-popd
+call :RESOLVE_PROJECT "%SGDIR%" "%OUT%"
 call :ASSERT_OUTPUT_CONTAINS "my-dq-project" "%OUT%" "resolves double-quoted project name"
 del /f /q "%OUT%" >nul 2>nul
 if exist "%SGDIR%" rmdir /s /q "%SGDIR%" >nul 2>nul
@@ -511,9 +519,7 @@ set "SGDIR=%TEMP%\cbct-sg3-%RANDOM%"
 mkdir "%SGDIR%" >nul 2>nul
 echo rootProject.name='compact-name' > "%SGDIR%\settings.gradle"
 set "OUT=%TEMP%\cbct-sg3out-%RANDOM%.txt"
-pushd "%SGDIR%"
-call "%CT%" --scan > "%OUT%" 2>&1
-popd
+call :RESOLVE_PROJECT "%SGDIR%" "%OUT%"
 call :ASSERT_OUTPUT_CONTAINS "compact-name" "%OUT%" "resolves name without spaces"
 del /f /q "%OUT%" >nul 2>nul
 if exist "%SGDIR%" rmdir /s /q "%SGDIR%" >nul 2>nul
@@ -603,9 +609,7 @@ set "SGDIR=%TEMP%\cbct-sg4-%RANDOM%"
 mkdir "%SGDIR%" >nul 2>nul
 set "OUT=%TEMP%\cbct-sg4out-%RANDOM%.txt"
 powershell -NoProfile -Command "\"rootProject.name`t=`t'tabbed-name'\" | Out-File -Encoding ASCII '%SGDIR%\settings.gradle'"
-pushd "%SGDIR%"
-call "%CT%" --scan > "%OUT%" 2>&1
-popd
+call :RESOLVE_PROJECT "%SGDIR%" "%OUT%"
 call :ASSERT_OUTPUT_CONTAINS "tabbed-name" "%OUT%" "resolves name with tabs"
 del /f /q "%OUT%" >nul 2>nul
 if exist "%SGDIR%" rmdir /s /q "%SGDIR%" >nul 2>nul
