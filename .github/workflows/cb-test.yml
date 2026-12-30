@@ -94,9 +94,6 @@ jobs:
       - name: cb-open-ports-test
         run: test/bin/cb-open-ports-test
 
-      - name: cb-dockterm-test
-        run: test/bin/cb-dockterm-test
-
       - name: cb-meminfo-test
         run: test/bin/cb-meminfo-test
 
@@ -173,9 +170,6 @@ jobs:
 
       - name: cb-open-ports-test
         run: test/bin/cb-open-ports-test
-
-      - name: cb-dockterm-test
-        run: test/bin/cb-dockterm-test
 
       - name: cb-meminfo-test
         run: test/bin/cb-meminfo-test
@@ -273,10 +267,6 @@ jobs:
       - name: cb-open-ports-test.bat
         shell: cmd
         run: test\bin\cb-open-ports-test.bat
-
-      - name: cb-dockterm-test.bat
-        shell: cmd
-        run: test\bin\cb-dockterm-test.bat
 
       - name: cb-meminfo-test.bat
         shell: cmd

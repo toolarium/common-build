@@ -216,7 +216,6 @@ Currently only Windows 10 is properly tested.</p>
 <tr><td><code>cb-clean-files</code></td><td>Delete regular files older than N days from a single directory (top-level, non-recursive). Supports glob pattern filter, <code>--dry-run</code> and <code>--silent</code> modes. Rejects dangerous target paths (<code>/</code>, <code>$HOME</code>, <code>/usr</code>, <code>/etc</code>, ...).</td></tr>
 <tr><td><code>cb-cleanup</code></td><td>Cleanup common-build artifacts (caches, temp directories, stale downloads). Calls <code>cleanup-start</code> / <code>cleanup-end</code> lifecycle hooks if a custom hook script is configured.</td></tr>
 <tr><td><code>cb-container</code></td><td>Container management tool for Docker and nerdctl. List images, start/stop/run containers, view logs, scan vulnerabilities with trivy (per-severity breakdown, CSV export, caching). Project-aware: auto-detects from <code>settings.gradle</code>. See <a href="cb-container.html">full documentation</a>.</td></tr>
-<tr><td><code>cb-dockterm</code></td><td>Open an interactive terminal inside a running Docker container. Types are defined in <code>conf/dockterm-types.properties</code> (key = type name, value = Docker image). Default types: alpine, arch, debian, fedora, kali, ubuntu. Add custom entries to use private or corporate images.</td></tr>
 <tr><td><code>cb-filetail</code></td><td>Follow/tail a file (like <code>tail -f</code>) with optional <code>grep</code> filtering &mdash; cross-platform, works on Windows too.</td></tr>
 <tr><td><code>cb-meminfo</code></td><td>Print memory usage information for the current host.</td></tr>
 <tr><td><code>cb-open-ports</code></td><td>List all open TCP/UDP ports on the host. Accepts optional filter arguments (e.g. <code>cb-open-ports 8080 443</code>).</td></tr>
@@ -385,7 +384,6 @@ toolarium common build 1.0.14
 <tr><td><code>conf/tool-version-installed.properties</code></td><td>Tracks currently installed tool versions.</td></tr>
 <tr><td><code>conf/project-types.properties</code></td><td>Project type definitions for <code>cb --new</code>.</td></tr>
 <tr><td><code>conf/product-types.properties</code></td><td>Product type definitions (optional).</td></tr>
-<tr><td><code>conf/dockterm-types.properties</code></td><td>Docker container types for <code>cb-dockterm</code>. Key = type name, value = Docker image.</td></tr>
 </tbody>
 </table>
 

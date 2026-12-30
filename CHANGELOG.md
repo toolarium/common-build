@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `cb-container` / `cb-container.bat`: `--scan <image>` (table, `--csv`, `--json`) also scans the release SBOM of the image if there is one, as `--scan -a` and `--scan img1,img2` already do; a finding reported by both is listed once. `CB_CONTAINER_SBOM_MODE` applies as well.
 
+### Removed
+- `cb-dockterm` / `cb-dockterm.bat` and `conf/dockterm-types.properties` are no longer documented; they are not part of common-build since 1.1.2. Use `cb-container -i` to connect to a container.
+
 ### Fixed
 - `cb --install java` failed on Linux and macOS with "Could not found jdk 21 version" if `jq` is not installed.
 - `cb-container` / `cb-container.bat`: `--scan --csv <image>` ignored the image name when an option came between `--scan` and the image, and scanned the project image (`auto`) instead.

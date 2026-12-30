@@ -132,7 +132,6 @@ In addition to the main `cb` command, common-build ships with a set of standalon
 | `cb-cleanup` | Cleanup common-build artifacts (caches, temp directories, stale downloads). Calls `cleanup-start` / `cleanup-end` lifecycle hooks if a custom hook script is configured. |
 | `cb-image-version-resolver` | Resolve a Docker Hub or private Docker Registry v2 image reference to a pinned `image:tag@sha256:<digest>` reference. Accepts `image`, `image:tag`, `image tag`, or a full `image:tag@sha256:<digest>` (verify mode). Numeric tags are resolved to the newest patch/build variant on the same major version line. Results are cached daily under `CB_IMAGE_VERSION_RESOLVER_PATH`. Supports `--registry <url>` with `CB_REGISTRY_USER` / `CB_REGISTRY_PASSWORD` for private registries. |
 | `cb-container` | Container management tool for Docker and nerdctl. List images (`-l`), filter by name or image ID prefix (`-l alpine`), connect interactively (`-i`), start/stop containers, view logs, scan vulnerabilities (`--scan`), scan all images with severity breakdown (`--scan -a` shows CRIT/HIGH/MED/LOW), CSV export (`--csv`), wide output (`-w`), force rescan (`-f`). Project-aware: auto-detects image name from `settings.gradle` and stores scan results in `build/container/`. See [`docs/cb-container.md`](docs/cb-container.md). |
-| `cb-dockterm` | Open an interactive terminal inside a running Docker container. Types are defined in `conf/dockterm-types.properties` (key = type name, value = Docker image). Default types: alpine, arch, debian, fedora, kali, ubuntu. Add custom entries to use private or corporate images. |
 | `cb-filetail` | Follow/tail a file (like `tail -f`) with optional `grep` filtering — cross-platform, works on Windows too. |
 | `cb-meminfo` | Print memory usage information for the current host. |
 | `cb-open-ports` | List all open TCP/UDP ports on the host. Accepts optional filter arguments (e.g. `cb-open-ports 8080 443`). |
@@ -335,7 +334,6 @@ toolarium common build 1.0.14
 | `conf/tool-version-installed.properties` | Tracks currently installed tool versions. |
 | `conf/project-types.properties` | Project type definitions for `cb --new`. |
 | `conf/product-types.properties` | Product type definitions (optional). |
-| `conf/dockterm-types.properties` | Docker container types for `cb-dockterm`. Key = type name, value = Docker image. |
 
 
 ## Customization
