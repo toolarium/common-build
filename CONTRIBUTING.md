@@ -66,7 +66,7 @@ Every user-facing script must have both a shell version and a `.bat` version. Wh
 
 ### Shell scripts
 
-- Use `#!/bin/bash` shebang
+- Use `#!/usr/bin/env bash` shebang, also in generated scripts (`/bin/bash` does not exist everywhere, e.g. on NixOS)
 - Use POSIX-compatible constructs where possible
 - Quote all variable expansions: `"$var"` not `$var`
 - Redirect errors to `/dev/null` for optional operations: `cmd >/dev/null 2>&1`

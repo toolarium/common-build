@@ -204,7 +204,7 @@ Since hook scripts are **sourced** (not executed as a subprocess), use `return 0
 #### Linux/Mac (`bin/cb-custom.sh`)
 
 ```bash
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Enforce that all project names start with the organization prefix
 customNewProjectValidateName() {

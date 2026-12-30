@@ -145,11 +145,13 @@ test_parameters() {
 	CB_REMOTE_HOST="" run test
 	assertEquals "local[test] 4" "$output $exitCode" "missing host: local build"
 	assertContains "$errorOutput" "CB_REMOTE_HOST" "local build explained"
-	for enabled in "" false yes; do
-		CB_REMOTE_ENABLED="$enabled" run --worktree test
+	for enabled in false yes; do
+		CB_REMOTE_ENABLED="$enabled" run --staged test
 		assertEquals "local[test] 4" "$output $exitCode" "CB_REMOTE_ENABLED=$enabled: local build"
 	done
-	CB_REMOTE_ENABLED="" run release
+	CB_REMOTE_ENABLED="" CB_REMOTE_HOST="" run test
+	assertEquals "local[test] 4" "$output $exitCode" "nothing set: local build"
+	CB_REMOTE_ENABLED=false run release
 	assertEquals "1" "$exitCode" "release refused also locally"
 	run release
 	assertEquals "1" "$exitCode" "release refused"
@@ -169,8 +171,10 @@ test_parameters() {
 }
 
 test_staged() {
-	echo "TEST: staged files are built"
-	run test --tests "Release Test's *"
+	echo "TEST: --staged builds only the staged files"
+	indexBefore=$(cksum < .git/index)
+	run --staged test --tests "Release Test's *"
+	assertEquals "$indexBefore" "$(cksum < .git/index)" "git index unchanged"
 	assertEquals "0" "$exitCode" "exit code 0"
 	assertContains "$output" "content[staged]" "staged content"
 	assertContains "$output" "arg[Release Test's *]" "parameter with quote, space and wildcard"
@@ -215,16 +219,28 @@ test_staged() {
 }
 
 test_worktree() {
-	echo "TEST: --worktree builds all local files"
+	echo "TEST: all local files are built by default"
 	stagedBefore=$(git ls-files -s)
-	CB_REMOTE_ENABLED="" run --host user@invented --worktree
+	indexBefore=$(cksum < .git/index)
+	CB_REMOTE_ENABLED=false run --host user@invented
+	assertEquals "$indexBefore" "$(cksum < .git/index)" "git index unchanged"
 	assertContains "$output" "content[changed]" "changed content"
 	assertContains "$output" "./untracked.txt" "untracked file"
 	assertEquals "$stagedBefore" "$(git ls-files -s)" "staged files unchanged"
-	run -w test -w
-	assertContains "$output" "content[changed]" "changed content with -w"
-	assertContains "$output" "arg[test]"$'\n'"arg[-w]"$'\n' "-w after the task is passed to cb"
-	run
+	case "$errorOutput" in *"Not staged changes"*) result=found ;; *) result=missing ;; esac
+	assertEquals "missing" "$result" "no hint for not staged changes"
+	run test -s
+	assertContains "$output" "content[changed]" "-s after the task does not select the staged files"
+	assertContains "$output" "arg[test]"$'\n'"arg[-s]"$'\n' "-s after the task is passed to cb"
+	run --worktree test
+	assertContains "$output" "arg[--worktree]"$'\n'"arg[test]"$'\n' "removed option --worktree is passed to cb"
+	# as in a hook of git commit -a
+	cp .git/index .git/other-index
+	GIT_INDEX_FILE=.git/other-index git add a.txt
+	GIT_INDEX_FILE=.git/other-index run -s
+	assertContains "$output" "content[changed]" "GIT_INDEX_FILE is used"
+	run -s
+	assertContains "$output" "content[staged]" "staged content with -s"
 	case "$output" in *untracked.txt*) result=found ;; *) result=missing ;; esac
 	assertEquals "missing" "$result" "file removed in the next staged build"
 	assertContains "$output" "./build/reports/result.txt" "remote build folder kept for the next build"
@@ -274,7 +290,7 @@ test_build_folders() {
 	echo "java" > module/x.java
 	git add module/x.java
 	echo "old" > module/build/result.txt
-	run
+	run --staged
 	assertEquals "0 old" "$exitCode $(cat module/build/result.txt)" "build folder of an unknown module is kept"
 	assertContains "$errorOutput" "module/build is not copied back" "build folder of an unknown module explained"
 }
@@ -287,7 +303,7 @@ test_bashrc() {
 	{ echo "echo welcome"; echo "cat"; cat "$REMOTE_HOME/bash_profile"; echo "export CB_TEST_VALUE2=\"a 'b' \\\$c\""; } > "$REMOTE_HOME/.bashrc"
 	run
 	assertEquals "0" "$exitCode" "exit code 0"
-	assertContains "$output" "content[staged]" "sources are copied completely"
+	assertContains "$output" "content[changed]" "sources are copied completely"
 	assertContains "$output" "value[a 'b' \$c]" "variables of .bashrc are used"
 	case "$output" in *welcome*) result=found ;; *) result=missing ;; esac
 	assertEquals "missing" "$result" "no output of .bashrc"
@@ -339,14 +355,14 @@ test_stop() {
 	run --stop
 	assertEquals "0" "$exitCode" "exit code 0"
 	assertContains "$output" "arg[--stop]" "cb --stop is called remotely"
-	assertContains "$output" "content[staged]" "sources are not copied"
+	assertContains "$output" "content[changed]" "sources are not copied"
 	assertEquals "old" "$(cat build/reports/result.txt)" "build folder is not copied back"
-	run -w --stop
+	run -s --stop
 	assertContains "$output" "arg[--stop]" "with an option of cb-remote"
 	run --stop test
 	assertEquals "1" "$exitCode" "not with another task"
-	CB_REMOTE_ENABLED="" run --stop
-	assertEquals "local[--stop] 4" "$output $exitCode" "local stop without CB_REMOTE_ENABLED"
+	CB_REMOTE_ENABLED=false run --stop
+	assertEquals "local[--stop] 4" "$output $exitCode" "local stop with CB_REMOTE_ENABLED=false"
 	touch "$TEST_DIR/offline"
 	run --stop
 	assertContains "$errorOutput" "Connection to user@invented failed" "no connection explained"
@@ -359,6 +375,10 @@ checkHost() {
 
 test_host() {
 	echo "TEST: remote computer with and without a port"
+	CB_REMOTE_ENABLED="" run --no-copy
+	assertContains "$output" "content[changed]" "CB_REMOTE_ENABLED empty: remote build"
+	(unset CB_REMOTE_ENABLED; "$CB_REMOTE" --no-copy 2>/dev/null </dev/null) > "$TEST_DIR/stdout"
+	assertContains "$(cat "$TEST_DIR/stdout")" "content[changed]" "CB_REMOTE_ENABLED not set: remote build"
 	checkHost "user@invented" "user@invented"
 	checkHost "user@192.0.2.1:223" "ssh://user@192.0.2.1:223"
 	checkHost "invented:223" "ssh://invented:223"
@@ -393,6 +413,28 @@ test_failures() {
 	run
 	assertContains "$errorOutput" "was not created by cb-remote" "foreign remote folder refused"
 	assertEquals "1" "$exitCode" "foreign remote folder: exit code 1"
+	rm -rf "$REMOTE_HOME/cb-remote"
+	git init -q nested
+	run
+	assertEquals "1" "$exitCode" "local files not readable by git: exit code 1"
+	assertContains "$errorOutput" "nested" "message of git is shown"
+	assertContains "$errorOutput" "Could not read the local files" "not readable local files explained"
+	git -C nested -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m test
+	run
+	assertEquals "0" "$exitCode" "nested git repository: exit code 0"
+	assertContains "$errorOutput" "embedded git repository" "warning of git is shown"
+	git config core.autocrlf true
+	run
+	case "$errorOutput" in *CRLF*) result=found ;; *) result=missing ;; esac
+	assertEquals "missing" "$result" "no warnings about line endings"
+	git config core.autocrlf false
+	rm -rf nested
+	blob=$(git hash-object -w a.txt)
+	git rm -q -f --cached a.txt
+	printf "100644 $blob %s\ta.txt\n" 1 2 3 | git update-index --index-info
+	run --staged
+	assertEquals "1" "$exitCode" "merge conflict with --staged: exit code 1"
+	assertContains "$errorOutput" "unresolved merge conflict" "merge conflict explained"
 	cd "$TEST_DIR" || exit 1
 	GIT_CEILING_DIRECTORIES="$TEST_DIR" run
 	assertContains "$errorOutput" "needs a git repository" "no git repository"

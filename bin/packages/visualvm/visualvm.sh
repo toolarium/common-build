@@ -36,8 +36,9 @@ mkdir -p "$CB_DEVTOOLS/$CB_PACKAGE_DEST_VERSION_NAME/bin" >/dev/null 2>&1
 
 CB_VISUALVM_PACKAGEVERSION=$(echo $CB_PACKAGE_VERSION | sed 's/\.//g')
 visualvmBin="$CB_DEVTOOLS/$CB_PACKAGE_DEST_VERSION_NAME/bin/visualvm"
-echo "#!/bin/bash">> "$visualvmBin"
+echo "#!/usr/bin/env bash"> "$visualvmBin"
 echo "#. cb --setenv">> "$visualvmBin" 
 echo "$CB_DEVTOOLS/$CB_PACKAGE_DEST_VERSION_NAME/visualvm_$CB_VISUALVM_PACKAGEVERSION/bin/visualvm --jdkhome \$CB_HOME/current/java --console suppress">> "$visualvmBin"
+chmod 755 "$visualvmBin" >/dev/null 2>&1
 
 export CB_PACKAGE_BASE_URL CB_PACKAGE_DOWNLOAD_NAME CB_PACKAGE_VERSION_NAME CB_PACKAGE_DEST_VERSION_NAME

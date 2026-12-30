@@ -28,8 +28,9 @@ PN=$(basename "$0")
 [ -z "$CB_LINEHEADER" ] && CB_LINEHEADER=".: "
 [ -z "$CB_REMOTE_PATH" ] && CB_REMOTE_PATH="cb-remote"
 [ -z "$CB_REMOTE_SSH" ] && CB_REMOTE_SSH="ssh"
-[ -z "$CB_REMOTE_ENABLED" ] && CB_REMOTE_ENABLED=false
-CB_REMOTE_WORKTREE=false
+# a remote computer is enough to build remotely, false switches it off
+[ -z "$CB_REMOTE_ENABLED" ] && CB_REMOTE_ENABLED=true
+CB_REMOTE_STAGED=false
 CB_REMOTE_COPY=true
 CB_REMOTE_STOP=false
 CB_REMOTE_TEMP=""
@@ -110,22 +111,22 @@ printUsage() {
 	echo "$PN - run cb on a remote linux computer"
 	echo "usage: $PN [OPTION] [cb parameters]"
 	echo ""
-	echo "Copies the staged state of the git repository to the remote computer, runs cb"
+	echo "Copies all local files that git does not ignore to the remote computer, runs cb"
 	echo "there and copies the build folders back. The output and the exit code are those"
 	echo "of cb. The local build folders (build, target) are replaced, if git ignores them."
 	echo ""
 	echo "Overview of the available OPTIONs:"
 	echo " -h, --help           Show this help message."
 	echo " --host [user@host]   The remote computer, default \$CB_REMOTE_HOST. Builds remotely"
-	echo "                      also without CB_REMOTE_ENABLED."
-	echo " -w, --worktree       Build all local files, also not staged and untracked ones."
+	echo "                      also with CB_REMOTE_ENABLED=false."
+	echo " -s, --staged         Build only the staged files, without other local changes."
 	echo " --no-copy            Do not copy the build folders back."
 	echo " --stop               Stop the gradle processes on the remote computer, as cb --stop"
 	echo "                      does locally. Nothing is copied or built."
 	echo ""
 	echo "Environment variable:"
-	echo " CB_REMOTE_ENABLED    Set to true to build remotely, default false. If it is not"
-	echo "                      true or CB_REMOTE_HOST is not set, cb runs locally."
+	echo " CB_REMOTE_ENABLED    Default true: builds remotely if CB_REMOTE_HOST is set. With"
+	echo "                      any other value, e.g. false, cb runs locally."
 	echo " CB_REMOTE_HOST       The remote computer, e.g. user@linuxbox or with a port"
 	echo "                      user@linuxbox:2222."
 	echo " CB_REMOTE_PATH       The folder on the remote computer, default cb-remote in"
@@ -216,12 +217,18 @@ runRemote() {
 # createTree: prints the git tree to build
 #########################################################################
 createTree() {
-	[ "$CB_REMOTE_WORKTREE" = "false" ] && git write-tree && return
-	[ "$CB_REMOTE_WORKTREE" = "false" ] && return 1
-
-	# all local files, with a copy of the index: what is staged does not change
-	[ -f "$gitDir/index" ] && cp "$gitDir/index" "$CB_REMOTE_TEMP/index"
-	GIT_INDEX_FILE="$CB_REMOTE_TEMP/index" git add -A . 2>/dev/null && GIT_INDEX_FILE="$CB_REMOTE_TEMP/index" git write-tree
+	# always with a copy of the index, so that the one of the user never changes. The copy keeps its time, git needs
+	# it to find files changed right after they were staged
+	# git uses another index in a hook of e.g. git commit -a
+	indexFile=$(git rev-parse --git-path index) || return 1
+	if [ -f "$indexFile" ]; then
+		cp -p "$indexFile" "$CB_REMOTE_TEMP/index" || return 1
+	fi
+	if [ "$CB_REMOTE_STAGED" = "false" ]; then
+		# other messages of git stay visible: they can mean that files are missing in the build
+		GIT_INDEX_FILE="$CB_REMOTE_TEMP/index" git -c core.safecrlf=false -c advice.addEmbeddedRepo=false add -A . || return 1
+	fi
+	GIT_INDEX_FILE="$CB_REMOTE_TEMP/index" git write-tree
 }
 
 
@@ -365,7 +372,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		-h|--help)	printUsage; exit 0 ;;
 		--host)		shift; [ -z "$1" ] && endWithError "Missing value of --host."; CB_REMOTE_HOST="$1"; CB_REMOTE_ENABLED=true ;;
-		-w|--worktree)	CB_REMOTE_WORKTREE=true ;;
+		-s|--staged)	CB_REMOTE_STAGED=true ;;
 		--no-copy)	CB_REMOTE_COPY=false ;;
 		*)			break ;;
 	esac
@@ -378,7 +385,7 @@ for arg in "$@"; do [ "$arg" = "--stop" ] && CB_REMOTE_STOP=true; done
 checkParameters "$@"
 if [ "$CB_REMOTE_ENABLED" != "true" ] || [ -z "$CB_REMOTE_HOST" ]; then
 	command -v cb >/dev/null 2>&1 || endWithError "cb not found."
-	echo "${CB_LINEHEADER}Local build, a remote build needs CB_REMOTE_ENABLED=true and CB_REMOTE_HOST." >&2
+	echo "${CB_LINEHEADER}Local build, a remote build needs CB_REMOTE_HOST, and CB_REMOTE_ENABLED must be true or not set." >&2
 	exec cb "$@"
 fi
 case "$CB_REMOTE_HOST" in -*) endWithError "Invalid remote computer $CB_REMOTE_HOST." ;; esac
@@ -416,12 +423,15 @@ if [ "$CB_REMOTE_STOP" = "true" ]; then
 fi
 
 tree=$(createTree)
-[ -z "$tree" ] && endWithError "Could not read the files from git, is there an unresolved merge conflict?"
-if [ "$CB_REMOTE_WORKTREE" = "true" ]; then
+if [ -z "$tree" ]; then
+	[ "$CB_REMOTE_STAGED" = "true" ] && endWithError "Could not read the staged files, is there an unresolved merge conflict?"
+	endWithError "Could not read the local files, see the message of git above."
+fi
+if [ "$CB_REMOTE_STAGED" = "false" ]; then
 	echo "${CB_LINEHEADER}Remote build on $CB_REMOTE_HOST (all local files)." >&2
 else
 	echo "${CB_LINEHEADER}Remote build on $CB_REMOTE_HOST (staged files)." >&2
-	[ -n "$(git diff --name-only 2>/dev/null)$(git ls-files --others --exclude-standard)" ] && echo "${CB_LINEHEADER}Not staged changes are not built, use --worktree to include them." >&2
+	[ -n "$(GIT_INDEX_FILE="$CB_REMOTE_TEMP/index" git diff --name-only 2>/dev/null)$(git ls-files --others --exclude-standard)" ] && echo "${CB_LINEHEADER}Not staged changes are not built, omit --staged to include them." >&2
 fi
 [ "$(git ls-tree -r -z --name-only "$tree" | tr -cd '\n' | wc -c)" -eq 0 ] || endWithError "File names with a line break are not supported."
 [ -f .gitmodules ] && echo "${CB_LINEHEADER}Git submodules are not copied." >&2

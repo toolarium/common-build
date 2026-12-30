@@ -203,7 +203,7 @@ bin/packages/&lt;package-name&gt;/&lt;package-name&gt;.bat   (Windows)
 
 <h3>Minimal example (shell)</h3>
 <pre>
-#!/bin/bash
+#!/usr/bin/env bash
 # bin/packages/mytool/mytool.sh
 
 # Default version (can be overridden via CB_MYTOOL_VERSION env var)
@@ -238,7 +238,7 @@ set "CB_PACKAGE_VERSION_NAME=mytool-%CB_PACKAGE_VERSION%"
 
 <h3>With already-exist check (recommended)</h3>
 <pre>
-#!/bin/bash
+#!/usr/bin/env bash
 [ -z "$CB_MYTOOL_VERSION" ] && CB_MYTOOL_VERSION="1.2.3"
 CB_PACKAGE_VERSION="$1"
 [ -z "$CB_PACKAGE_VERSION" ] && CB_PACKAGE_VERSION="$CB_MYTOOL_VERSION"
@@ -257,7 +257,7 @@ export CB_PACKAGE_DIRECTORY_NAME CB_PACKAGE_ALREADY_EXIST
 
 <h3>Platform-specific downloads</h3>
 <pre>
-#!/bin/bash
+#!/usr/bin/env bash
 CB_PACKAGE_VERSION="$1"
 [ -z "$CB_PACKAGE_VERSION" ] && CB_PACKAGE_VERSION="2.0.0"
 
@@ -278,7 +278,7 @@ export CB_PACKAGE_VERSION_NAME CB_PACKAGE_DEST_VERSION_NAME
 
 <h3>With post-install build command</h3>
 <pre>
-#!/bin/bash
+#!/usr/bin/env bash
 # When the archive has a nested directory structure that needs flattening
 CB_PACKAGE_VERSION="$1"
 [ -z "$CB_PACKAGE_VERSION" ] && CB_PACKAGE_VERSION="21.0.2"

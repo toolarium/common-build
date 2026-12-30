@@ -31,7 +31,7 @@ cp -r "$SRC_ROOT/bin/include" "$SANDBOX_CB_HOME/bin/include"
 chmod -R +x "$SANDBOX_CB_HOME/bin/include" 2>/dev/null
 # stub cb-credential.sh: always succeed (local bare repos have no credentials)
 cat > "$SANDBOX_CB_HOME/bin/include/cb-credential.sh" << 'STUB'
-#!/bin/bash
+#!/usr/bin/env bash
 # stub for testing — always returns success
 exit 0
 STUB

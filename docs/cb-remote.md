@@ -6,7 +6,7 @@ Available as `cb-remote` (shell) and `cb-remote.bat` (Windows batch, starts the 
 
 ## Quick Start
 
-**With environment variables** (recommended): set `CB_REMOTE_ENABLED=true` and `CB_REMOTE_HOST` once, see [Environment variables](#environment-variables). Then you only call this in the project, without `--host`:
+**With environment variables** (recommended): set `CB_REMOTE_HOST` once, see [Environment variables](#environment-variables). Then you only call this in the project, without `--host`:
 
 ```bash
 cb-remote
@@ -21,21 +21,23 @@ cb-remote --host user@linuxbox
 cb-remote --host user@linuxbox:2222
 ```
 
-`cb-remote` builds the **staged** files. Add `-w` (or `--worktree`) to build all local files, also not staged and untracked ones:
+`cb-remote` builds **all local files** that git does not ignore, also not staged and untracked ones. Add `-s` (or `--staged`) to build only the staged files, e.g. to check a commit:
 
 ```bash
-cb-remote -w
+cb-remote -s
 ```
+
+If `cb-remote` builds locally, `--staged` has no effect: `cb` always builds the local files.
 
 More examples, with the environment variables set:
 
 ```bash
 # Only the tests, or a single test class
-cb-remote -w test
-cb-remote -w test --tests "UnitTest"
+cb-remote test
+cb-remote test --tests "UnitTest"
 
 # Compile only
-cb-remote -w -x test -x javadoc -x htmlDependencyReport -x checkstyleMain -x checkstyleTest
+cb-remote -x test -x javadoc -x htmlDependencyReport -x checkstyleMain -x checkstyleTest
 
 # Do not copy the build folders back
 cb-remote --no-copy
@@ -44,8 +46,7 @@ cb-remote --no-copy
 cb-remote --stop
 ```
 
-The options of `cb-remote` (`-w`, `--host`, `--no-copy`) come first, everything after them is passed to `cb`.
-
+The options of `cb-remote` (`-s`, `--host`, `--no-copy`) come first, everything after them is passed to `cb`.
 ## Setup
 
 1. **Access with a key**: the remote computer must accept your ssh key, a password is not enough if nobody can type it in.
@@ -64,7 +65,7 @@ The options of `cb-remote` (`-w`, `--host`, `--no-copy`) come first, everything 
 
 | Variable | Description | Default |
 |---|---|---|
-| `CB_REMOTE_ENABLED` | `true` switches the remote build on. With any other value `cb-remote` runs `cb` locally. | `false` |
+| `CB_REMOTE_ENABLED` | `true` or not set: build remotely if `CB_REMOTE_HOST` is set. With any other value, e.g. `false`, `cb-remote` runs `cb` locally. | `true` |
 | `CB_REMOTE_HOST` | The remote computer, `user@linuxbox` or with a port `user@linuxbox:2222`. If it is not set, `cb-remote` runs `cb` locally. | *(unset)* |
 | `CB_REMOTE_PATH` | Folder on the remote computer, relative to the home folder. | `cb-remote` |
 | `CB_REMOTE_SSH` | The ssh command, e.g. `ssh -i ~/.ssh/build_key`. | `ssh` |
@@ -72,22 +73,20 @@ The options of `cb-remote` (`-w`, `--host`, `--no-copy`) come first, everything 
 **Linux, macOS, Git Bash**: for the current shell, or in `~/.bashrc` (zsh: `~/.zshrc`) to keep them:
 
 ```bash
-export CB_REMOTE_ENABLED=true
 export CB_REMOTE_HOST=user@linuxbox:2222
 ```
 
 **Windows**: keep them for the user, then open a new terminal. They also apply to the Git Bash.
 
 ```bat
-setx CB_REMOTE_ENABLED true
 setx CB_REMOTE_HOST user@linuxbox:2222
 ```
 
-**Switch it off**: set `CB_REMOTE_ENABLED=false` or unset it. `cb-remote` then runs `cb` locally.
+**Switch it off**: set `CB_REMOTE_ENABLED=false` or unset `CB_REMOTE_HOST`. `cb-remote` then runs `cb` locally.
 
 **Colors**: the output is colored in a terminal, but not in a pipe or file. `NO_COLOR=1` switches the colors off, `CLICOLOR_FORCE=1` always on.
 
-`--host` builds remotely also without `CB_REMOTE_ENABLED`.
+`--host` builds remotely also with `CB_REMOTE_ENABLED=false`.
 
 ### Variables of the build
 
@@ -104,8 +103,8 @@ setx CB_REMOTE_HOST user@linuxbox:2222
 | `TESTCASE` | Testing projects: run only the tests whose name matches this regular expression. | |
 
 ```bash
-CB_INTEGRATION_ENABLED=true cb-remote -w
-ENV_NAME=int TESTCASE="has title" cb-remote -w test
+CB_INTEGRATION_ENABLED=true cb-remote
+ENV_NAME=int TESTCASE="has title" cb-remote test
 ```
 
 **Not passed on**: these variables belong to the installation of a computer. The remote computer has its own installation, so set them there if you need them, e.g. in `~/.bashrc`.
@@ -116,7 +115,7 @@ ENV_NAME=int TESTCASE="has title" cb-remote -w test
 | `COMMON_GRADLE_BUILD_URL` | Other location of the common-gradle-build, e.g. `file://` for local tests. | A local path does not exist on the remote computer. |
 | `COMMON_GRADLE_BUILD_CACHE` | Folder of the installed common-gradle-build versions, default `~/.gradle/common-gradle-build/`. | As above; the remote installation defines the version used. |
 | `COMMON_GRADLE_BUILD_HOME` | Folder with the configuration of the organization. | As above. |
-| Credentials | Access to repositories and test systems. | They are never copied. |
+| Credentials | Access to repositories and test systems. | Variables with credentials are never passed on. Files with credentials in the project, e.g. `.env`, are copied unless git ignores them: add them to `.gitignore`. |
 
 Without its own `CB_CUSTOM_CONFIG`, the remote computer can also select the organization config by the git URL of the project, as locally, with the file `~/.common-build/conf/.cb-custom-config`. `cb-remote` passes on this URL without user and password.
 
@@ -133,11 +132,11 @@ cb-remote --stop
 - Nothing is copied or built, the local and remote `build` folders stay as they are.
 - It stops **all** Gradle processes of this user with the same Gradle version, also those of other projects. A running build is aborted.
 - Call it in a project that was already built remotely, otherwise there is nothing to stop.
-- If the remote build is not switched on, it stops the local ones.
+- If `CB_REMOTE_HOST` is not set, or with `CB_REMOTE_ENABLED=false`, it stops the local ones.
 
 ## Integration tests
 
-`cb-remote -w integration` runs them on the remote computer, the reports are copied back to `build/reports/junit-integration`.
+`cb-remote integration` runs them on the remote computer, the reports are copied back to `build/reports/junit-integration`.
 
 - `localhost` is the remote computer: databases and services the tests need must be reachable from there.
 - Tests that start containers need Docker on the remote computer.
@@ -145,7 +144,7 @@ cb-remote --stop
 
 ## What happens
 
-1. Git packs the staged files, or with `--worktree` all local files that git does not ignore. Nothing is committed, pushed or stashed, and what is staged does not change.
+1. Git packs all local files that it does not ignore, or with `--staged` only the staged files. Nothing is committed, pushed or stashed, and what is staged does not change.
 2. The files are copied to `~/cb-remote/<number>/<project name>`. Sources of the previous build are removed, the build output stays there, so that later builds are faster.
 3. `cb` runs there with your parameters. Remote paths in the output are replaced by the local ones.
 4. The `build` and `target` folders of the project and its modules are copied back, also after a failed build. A module is a folder with a `src` folder or a build file; other folders are reported and not copied.
@@ -159,7 +158,8 @@ The local `build` folders are **replaced**, but only if git ignores everything i
 
 - Release, publish and deploy tasks are refused, also any other task with such a word in its name and short names that can mean one of them or upload, e.g. `aP`. `--new`, `--setenv`, `--explore`, `--install` and `--update` are refused too. This also applies if `cb-remote` builds locally; use `cb` for them.
 - The git history is not copied: the build shows an empty commit.
-- Git submodules and files with the git attribute `export-ignore` are not copied.
+- Git submodules, other git repositories in the project and files with the git attribute `export-ignore` are not copied.
+- Local changes of files marked with `git update-index --skip-worktree` or `--assume-unchanged` are not copied, git does not report them.
 - Container images (`cb dockerBuild`, `CB_BUILD_ALWAYS_DOCKER_IMAGE=true`) need Docker on the remote computer and stay there. The vulnerability scan needs trivy there (`cb --install trivy`).
 - One build per project at the same time.
 - The exit codes 90 and 255 of `cb` are returned as 1.
@@ -168,9 +168,11 @@ The local `build` folders are **replaced**, but only if git ignores everything i
 
 | Message | Solution |
 |---|---|
-| `Local build, a remote build needs ...` | Set both variables; on Windows open a new terminal after `setx`. |
+| `Local build, a remote build needs ...` | Set `CB_REMOTE_HOST`, and set `CB_REMOTE_ENABLED` to `true` or unset it; on Windows open a new terminal after `setx`. |
 | `Connection to ... failed or was lost` | Test the login with `ssh`. Without a terminal, ssh can't ask for a password or a new host key. |
 | `cb not found on the remote computer` | Install the common-build there and log in once to test `cb`. |
-| `Not staged changes are not built` | Stage the changes or use `--worktree`. |
+| `Could not read the local files` | See the message of git above it, e.g. a file is locked or a folder is a git repository without a commit. |
+| `Could not read the staged files` | Resolve the merge conflict and stage the files. |
+| `Not staged changes are not built` | Stage the changes or omit `--staged`. |
 | `Another remote build of this project is running` | Wait until it has ended. |
 | `The remote folder ... was not created by cb-remote` | Check the folder, then remove it or set another `CB_REMOTE_PATH`. |

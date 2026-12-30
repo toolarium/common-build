@@ -6,9 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [1.2.3] - 2026-12-30
+### Added
+- The README describes the installation on NixOS (`/usr/bin/env bash`, `~/.profile` and `nix-ld`).
+
+### Changed
+- `cb-remote` / `cb-remote.bat`: `CB_REMOTE_ENABLED` is now `true` by default (was `false`), so setting `CB_REMOTE_HOST` is enough to build remotely. Set `CB_REMOTE_ENABLED=false` to build locally.
+- `cb-remote` / `cb-remote.bat`: builds all local files by default (was: only the staged files). Use the new option `-s`, `--staged` to build only the staged files. The option `-w`, `--worktree` is removed: omit it.
+
 ### Fixed
+- `cb`: `source cb --setenv` printed `cd: null directory` in login shells with bash 5.3.
+- `cb --new` failed on systems without `/bin/bash`, e.g. NixOS, for the project types `vuejs`, `nuxtjs`, `react`, `testing` and `organization-config`.
+- `cb --new` continued on Linux and macOS if a command of the project type failed, e.g. `npm`. It now stops with an error, as on Windows.
+- The start script of `visualvm` was not executable on Linux and macOS, and needed `/bin/bash`. Install `visualvm` again to update it.
 - `cb-project-test` / `cb-project-test.bat`: the test failed for the project type `organization-config`, although the project was created correctly.
 - `cb-container-test` / `cb-container-test.bat`: the `settings.gradle` tests failed if trivy is not installed.
+- `cb --new`: a new `nuxtjs` project was created without the Nuxt files (e.g. `package.json`) and could not be built.
+- `cb-container.bat`: `--scan img1,img2` returned exit code 0 if the scan could not start, e.g. because trivy is not installed.
+- `cb-container.bat`: `--scan --registry` without credentials reported a missing trivy instead of the missing credentials.
 
 ## [1.2.2] - 2026-12-30
 ### Added

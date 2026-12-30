@@ -1837,7 +1837,7 @@ set "scanTargetCheck=!scanTargetCheck:,=!"
 if not "!scanTargetCheck!"=="!CB_CONTAINER_SCAN_TARGET!" (
 	set "CB_CONTAINER_LIST_FILTER="
 	call :SCAN_MULTIPLE_IMAGES
-	exit /b %ERRORLEVEL%
+	exit /b !ERRORLEVEL!
 )
 call :CHECK_SBOM_MODE
 if errorlevel 1 exit /b 1
@@ -2399,8 +2399,6 @@ exit /b 0
 :_INFO -scan remote image(s) with trivy via registry credentials
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :SCAN_REMOTE_IMAGES
-call :DETECT_TRIVY
-if errorlevel 1 exit /b 1
 if not defined CB_REGISTRY_USER (
 	echo %CB_LINEHEADER%Registry credentials not set. Set CB_REGISTRY_USER and CB_REGISTRY_PASSWORD.
 	exit /b 1
@@ -2409,6 +2407,8 @@ if not defined CB_REGISTRY_PASSWORD (
 	echo %CB_LINEHEADER%Registry credentials not set. Set CB_REGISTRY_USER and CB_REGISTRY_PASSWORD.
 	exit /b 1
 )
+call :DETECT_TRIVY
+if errorlevel 1 exit /b 1
 set "regHost=!CB_REGISTRY_URL!"
 set "regHost=!regHost:https://=!"
 set "regHost=!regHost:http://=!"

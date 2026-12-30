@@ -284,13 +284,16 @@ projectReplaceParameters() {
 # Execute a cb command
 #########################################################################
 executeCBCommand() {
-	tempScriptFile=$(mktemp $CB_TEMP/cb-execute-command.XXXXXXXXX.sh)
-	echo "#!/bin/bash" > "$tempScriptFile"
+	# no suffix after the X: mktemp of macOS would not replace them
+	tempScriptFile=$(mktemp "$CB_TEMP/cb-execute-command.XXXXXXXXX") || return 1
+	echo "#!/usr/bin/env bash" > "$tempScriptFile"
 	echo ". cb --silent --setenv" >> "$tempScriptFile"
 	echo "$@" >> "$tempScriptFile"
 	chmod 755 "$tempScriptFile"
 	eval "$tempScriptFile"
+	commandExitCode=$?
 	rm -f "$tempScriptFile" > /dev/null 2>&1
+	return $commandExitCode
 }
 
 

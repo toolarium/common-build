@@ -40,7 +40,37 @@ curl -fsSL https://raw.githubusercontent.com/toolarium/common-build/master/bin/c
 
 Alternatively, download [`cb-install`](https://raw.githubusercontent.com/toolarium/common-build/master/bin/cb-install) manually and run it with `/bin/bash cb-install`.
 
-Tested on debian, ubuntu, centos, fedora and macOS.
+Tested on debian, ubuntu, centos, fedora, NixOS and macOS.
+
+**NixOS**
+
+NixOS has no `/bin/bash`, use `/usr/bin/env bash` instead:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/toolarium/common-build/master/bin/cb-install | /usr/bin/env bash
+```
+
+The installer adds `cb` to `~/.bashrc`, which a login shell does not read by itself. Add this line to `~/.profile` (bash ignores `~/.profile` if `~/.bash_profile` or `~/.bash_login` exists; then add it there):
+
+```bash
+[[ -f ~/.bashrc ]] && . ~/.bashrc
+```
+
+The tools installed by `cb` (e.g. java, node) are prebuilt Linux binaries, which NixOS can only run with [nix-ld](https://github.com/nix-community/nix-ld). Enable it, e.g. in `/etc/nixos/nix-ld.nix`:
+
+```nix
+{ pkgs, ... }:
+{
+  programs.nix-ld = {
+    enable = true;
+    # Add packages here if a binary reports a missing .so file
+    libraries = with pkgs; [
+    ];
+  };
+}
+```
+
+Add the file to `imports` in `/etc/nixos/configuration.nix`, run `sudo nixos-rebuild switch` and log in again.
 
 **Windows**
 
@@ -135,7 +165,7 @@ In addition to the main `cb` command, common-build ships with a set of standalon
 | `cb-filetail` | Follow/tail a file (like `tail -f`) with optional `grep` filtering — cross-platform, works on Windows too. |
 | `cb-meminfo` | Print memory usage information for the current host. |
 | `cb-open-ports` | List all open TCP/UDP ports on the host. Accepts optional filter arguments (e.g. `cb-open-ports 8080 443`). |
-| `cb-remote` | Run `cb` on a remote Linux computer over ssh, if `CB_REMOTE_ENABLED=true` and `CB_REMOTE_HOST` are set (otherwise locally) or with `--host`: copies the staged files (`-w`, `--worktree`: all local files), shows the output as if it ran locally, returns the exit code of `cb` and copies the `build` folders back. Example: `cb-remote --host user@linuxbox`. See [full documentation](docs/cb-remote.html) for the setup and the environment variables. |
+| `cb-remote` | Run `cb` on a remote Linux computer over ssh, if `CB_REMOTE_HOST` is set (otherwise, or with `CB_REMOTE_ENABLED=false`, locally) or with `--host`: copies all local files (`-s`, `--staged`: only the staged files), shows the output as if it ran locally, returns the exit code of `cb` and copies the `build` folders back. Example: `cb-remote --host user@linuxbox`. See [full documentation](docs/cb-remote.html) for the setup and the environment variables. |
 | `cb-shortcut` | Create Windows desktop shortcuts (Windows-only). |
 | `cb-version-filter` | Filter a list of semver version numbers by major-version thresholds and previous-major patch thresholds. Accepts input via stdin, file, or `--path`. Useful for pruning old release versions. Example: `echo 2.2.1 2.1.0 1.3.4 1.2.0 \| cb-version-filter --majorThreshold 2 --previousMajorPatchThreshold 2` |
 
@@ -216,7 +246,7 @@ cb --install cb
 | `CB_ONLINE_ADDRESS_PORT` | Port for the connectivity check. | `53` |
 | `CB_ONLINE_TIMEOUT` | Timeout in seconds for the connectivity check. | `2` |
 | `CB_INSTALL_ONLY_STABLE` | Set to `false` to allow pre-release/draft versions during `cb-install`. | `true` |
-| `CB_REMOTE_ENABLED` | Set to `true` so that `cb-remote` builds on the remote computer `CB_REMOTE_HOST`; otherwise it runs `cb` locally. | `false` |
+| `CB_REMOTE_ENABLED` | `cb-remote` builds on the remote computer if `CB_REMOTE_HOST` is set. Set to `false` to run `cb` locally. | `true` |
 | `CB_REMOTE_HOST` | Remote Linux computer of `cb-remote`, e.g. `user@linuxbox` or with a port `user@linuxbox:2222`. | *(unset)* |
 | `CB_REMOTE_PATH` | Folder of `cb-remote` on the remote computer, relative to the home folder. | `cb-remote` |
 | `CB_REMOTE_SSH` | The ssh command of `cb-remote`. | `ssh` |

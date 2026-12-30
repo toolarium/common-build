@@ -123,7 +123,31 @@ It acts as a transparent wrapper for common build tools such as Gradle, Maven or
 
 <p>Alternatively, download <a href="https://raw.githubusercontent.com/toolarium/common-build/master/bin/cb-install"><code>cb-install</code></a> manually and run it with <code>/bin/bash cb-install</code>.</p>
 
-<p>Tested on debian, ubuntu, centos, fedora and macOS.</p>
+<p>Tested on debian, ubuntu, centos, fedora, NixOS and macOS.</p>
+
+<p><strong>NixOS</strong></p>
+
+<p>NixOS has no <code>/bin/bash</code>, use <code>/usr/bin/env bash</code> instead:</p>
+
+<pre><code>curl -fsSL https://raw.githubusercontent.com/toolarium/common-build/master/bin/cb-install | /usr/bin/env bash</code></pre>
+
+<p>The installer adds <code>cb</code> to <code>~/.bashrc</code>, which a login shell does not read by itself. Add this line to <code>~/.profile</code> (bash ignores <code>~/.profile</code> if <code>~/.bash_profile</code> or <code>~/.bash_login</code> exists; then add it there):</p>
+
+<pre><code>[[ -f ~/.bashrc ]] &amp;&amp; . ~/.bashrc</code></pre>
+
+<p>The tools installed by <code>cb</code> (e.g. java, node) are prebuilt Linux binaries, which NixOS can only run with <a href="https://github.com/nix-community/nix-ld">nix-ld</a>. Enable it, e.g. in <code>/etc/nixos/nix-ld.nix</code>:</p>
+
+<pre><code>{ pkgs, ... }:
+{
+  programs.nix-ld = {
+    enable = true;
+    # Add packages here if a binary reports a missing .so file
+    libraries = with pkgs; [
+    ];
+  };
+}</code></pre>
+
+<p>Add the file to <code>imports</code> in <code>/etc/nixos/configuration.nix</code>, run <code>sudo nixos-rebuild switch</code> and log in again.</p>
 
 <p><strong>Windows</strong></p>
 
@@ -219,7 +243,7 @@ Currently only Windows 10 is properly tested.</p>
 <tr><td><code>cb-filetail</code></td><td>Follow/tail a file (like <code>tail -f</code>) with optional <code>grep</code> filtering &mdash; cross-platform, works on Windows too.</td></tr>
 <tr><td><code>cb-meminfo</code></td><td>Print memory usage information for the current host.</td></tr>
 <tr><td><code>cb-open-ports</code></td><td>List all open TCP/UDP ports on the host. Accepts optional filter arguments (e.g. <code>cb-open-ports 8080 443</code>).</td></tr>
-<tr><td><code>cb-remote</code></td><td>Run <code>cb</code> on a remote Linux computer over ssh, if <code>CB_REMOTE_ENABLED=true</code> and <code>CB_REMOTE_HOST</code> are set (otherwise locally) or with <code>--host</code>: copies the staged files (<code>-w</code>, <code>--worktree</code>: all local files), shows the output as if it ran locally, returns the exit code of <code>cb</code> and copies the <code>build</code> folders back. Example: <code>cb-remote --host user@linuxbox</code>. See <a href="cb-remote.html">full documentation</a> for the setup and the environment variables.</td></tr>
+<tr><td><code>cb-remote</code></td><td>Run <code>cb</code> on a remote Linux computer over ssh, if <code>CB_REMOTE_HOST</code> is set (otherwise, or with <code>CB_REMOTE_ENABLED=false</code>, locally) or with <code>--host</code>: copies all local files (<code>-s</code>, <code>--staged</code>: only the staged files), shows the output as if it ran locally, returns the exit code of <code>cb</code> and copies the <code>build</code> folders back. Example: <code>cb-remote --host user@linuxbox</code>. See <a href="cb-remote.html">full documentation</a> for the setup and the environment variables.</td></tr>
 <tr><td><code>cb-shortcut</code></td><td>Create Windows desktop shortcuts (Windows-only).</td></tr>
 <tr><td><code>cb-version-filter</code></td><td>Filter a list of semver version numbers by major-version thresholds and previous-major patch thresholds. Accepts input via stdin, file, or <code>--path</code>. Useful for pruning old release versions.</td></tr>
 </tbody>
@@ -281,7 +305,7 @@ source ~/.config/nushell/cb-tools.nu</code></pre>
 <tr><td><code>CB_ONLINE_ADDRESS_PORT</code></td><td>Port for the connectivity check.</td><td><code>53</code></td></tr>
 <tr><td><code>CB_ONLINE_TIMEOUT</code></td><td>Timeout in seconds for the connectivity check.</td><td><code>2</code></td></tr>
 <tr><td><code>CB_INSTALL_ONLY_STABLE</code></td><td>Set to <code>false</code> to allow pre-release/draft versions during <code>cb-install</code>.</td><td><code>true</code></td></tr>
-<tr><td><code>CB_REMOTE_ENABLED</code></td><td>Set to <code>true</code> so that <code>cb-remote</code> builds on the remote computer <code>CB_REMOTE_HOST</code>; otherwise it runs <code>cb</code> locally.</td><td><code>false</code></td></tr>
+<tr><td><code>CB_REMOTE_ENABLED</code></td><td><code>cb-remote</code> builds on the remote computer if <code>CB_REMOTE_HOST</code> is set. Set to <code>false</code> to run <code>cb</code> locally.</td><td><code>true</code></td></tr>
 <tr><td><code>CB_REMOTE_HOST</code></td><td>Remote Linux computer of <code>cb-remote</code>, e.g. <code>user@linuxbox</code> or with a port <code>user@linuxbox:2222</code>.</td><td><em>(unset)</em></td></tr>
 <tr><td><code>CB_REMOTE_PATH</code></td><td>Folder of <code>cb-remote</code> on the remote computer, relative to the home folder.</td><td><code>cb-remote</code></td></tr>
 <tr><td><code>CB_REMOTE_SSH</code></td><td>The ssh command of <code>cb-remote</code>.</td><td><code>ssh</code></td></tr>

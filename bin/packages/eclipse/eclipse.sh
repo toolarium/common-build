@@ -93,7 +93,7 @@ if [ 1 = 2 ]; then
 
 	mkdir -p "$CB_DEVTOOLS/$CB_PACKAGE_DEST_VERSION_NAME/bin"
 	eclipseBin="$CB_DEVTOOLS/$CB_PACKAGE_DEST_VERSION_NAME/bin/eclipse.sh"
-	echo "#!/bin/bash" >> "$eclipseBin"
+	echo "#!/usr/bin/env bash" > "$eclipseBin"
 	echo ". cb --setenv">> "$eclipseBin"
 	echo "$CB_DEVTOOLS/$CB_PACKAGE_DEST_VERSION_NAME/eclipse/eclipse">> "$eclipseBin"
 

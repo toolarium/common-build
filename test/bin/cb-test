@@ -625,6 +625,51 @@ GWEOF
 	rm -rf "$builddir"
 }
 
+test_setenv_login_shell() {
+	echo "TEST: source cb --setenv in a login shell"
+	# in a login shell $0 is -bash; only bash >= 5.3 reports the empty cd argument, the trace shows it in every version
+	output=$(bash --norc --noprofile -c '. "$1" --setenv' -bash "$CB" 2>&1)
+	exitCode=$?
+	assertEquals "0" "$exitCode" "exit code 0"
+	assertEquals "0" "$(echo "$output" | grep -c 'null directory')" "no cd error"
+	output=$(bash --norc --noprofile -xc '. "$1" --setenv' -bash "$CB" 2>&1)
+	assertContains "cd -- \." "$output" "script path is resolved"
+	assertEquals "0" "$(echo "$output" | grep -c "cd -- ''")" "cd is not called with an empty argument"
+}
+
+test_wizard_command_script() {
+	echo "TEST: project wizard executes commands"
+	tmpdir=$(mktemp -d 2>/dev/null || echo "/tmp/cb-test-wizard-$$")
+	mkdir -p "$tmpdir/bin"
+	echo ':' > "$tmpdir/bin/cb" && chmod +x "$tmpdir/bin/cb"
+	sed -n '/^executeCBCommand() {/,/^}/p' "$SRC_ROOT/bin/include/project-wizard.sh" > "$tmpdir/execute.sh"
+	output=$(CB_TEMP="$tmpdir"; PATH="$tmpdir/bin:$PATH"; . "$tmpdir/execute.sh"; executeCBCommand 'head -1 "$0"' 2>&1)
+	exitCode=$?
+	assertEquals "0" "$exitCode" "exit code 0 of a successful command"
+	assertEquals "#!/usr/bin/env bash" "$output" "generated script does not need /bin/bash"
+	(CB_TEMP="$tmpdir"; PATH="$tmpdir/bin:$PATH"; . "$tmpdir/execute.sh"; executeCBCommand 'exit 7') >/dev/null 2>&1
+	assertEquals "7" "$?" "exit code of a failed command is returned"
+	assertEquals "" "$(ls "$tmpdir" | grep cb-execute-command)" "generated script is removed"
+	(CB_TEMP="$tmpdir/missing"; PATH="$tmpdir/bin:$PATH"; . "$tmpdir/execute.sh"; executeCBCommand 'exit 0') >/dev/null 2>&1
+	assertEquals "1" "$?" "error if the script can not be created"
+	rm -rf "$tmpdir"
+}
+
+test_visualvm_start_script() {
+	echo "TEST: visualvm start script replaces an old one"
+	tmpdir=$(mktemp -d 2>/dev/null || echo "/tmp/cb-test-visualvm-$$")
+	startScript="$tmpdir/visualvm-2.2.1/bin/visualvm"
+	mkdir -p "$tmpdir/visualvm-2.2.1/bin"
+	printf '#!/bin/bash\nold content\n' > "$startScript"
+	chmod 644 "$startScript"
+	(CB_DEVTOOLS="$tmpdir"; set -- 2.2.1; . "$SRC_ROOT/bin/packages/visualvm/visualvm.sh")
+	assertEquals "#!/usr/bin/env bash" "$(head -1 "$startScript")" "start script does not need /bin/bash"
+	assertEquals "0" "$(grep -c 'old content' "$startScript")" "old content is replaced"
+	[ -x "$startScript" ] && executable=true || executable=false
+	assertEquals "true" "$executable" "start script is executable"
+	rm -rf "$tmpdir"
+}
+
 #########################################################################
 # main
 #########################################################################
@@ -642,6 +687,9 @@ test_packages
 test_setenv
 test_setenv_silent
 test_setenv_outputs_paths
+test_setenv_login_shell
+test_wizard_command_script
+test_visualvm_start_script
 test_verbose_version
 test_offline_flag
 test_force_flag
