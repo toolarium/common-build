@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.3] - 2026-12-30
+### Fixed
+- `cb-project-test` / `cb-project-test.bat`: the test failed for the project type `organization-config`, although the project was created correctly.
+
 ## [1.2.2] - 2026-12-30
 ### Added
 - `cb-remote` / `cb-remote.bat`: runs `cb` on a remote Linux computer over ssh with the staged files (`-w`, `--worktree`: all local files) and copies the `build` folders back; output and exit code are those of `cb`. Switch it on with `CB_REMOTE_ENABLED=true` (default `false`: `cb` runs locally) and set the computer with `CB_REMOTE_HOST`, or use `--host` for a single build. Set the remote folder with `CB_REMOTE_PATH` (default `cb-remote`) and the ssh command with `CB_REMOTE_SSH` (default `ssh`). `CB_INTEGRATION_ENABLED`, `CB_VULNERABILITY_SCANNER_ENABLED`, `CB_VULNERABILITY_SCANNER_ABORT`, `CB_BUILD_ALWAYS_DOCKER_IMAGE`, `ENV_NAME`, `BASE_URL` and `TESTCASE` are passed on if they are set locally. `cb-remote --stop` stops the Gradle processes on the remote computer.

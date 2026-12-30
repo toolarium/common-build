@@ -193,6 +193,11 @@ if not "%CB_PROJECT_TEST_BUILD%"=="1" (
 	goto :eof
 )
 if not exist "!PROJECT_DIR!\" goto :eof
+if "!TYPE_ID!"=="14" (
+	set /a SKIP+=1
+	echo   SKIP: build phase - project type has no build file
+	goto :eof
+)
 if "!HAS_GRADLE!"=="true" goto :DO_BUILD
 if "!HAS_NODE!"=="true" goto :DO_BUILD
 set /a SKIP+=1
@@ -264,7 +269,11 @@ goto :eof
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 :ASSERT_SCAFFOLD_FILE
 :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-for %%F in (build.gradle settings.gradle README.md package.json) do (
+:: organization-config has no build files: common-gradle-build deletes them at the
+:: end of the scaffold, gradle\defaults.gradle is what remains.
+set "SCAFFOLD_FILES=build.gradle settings.gradle README.md package.json"
+if "!TYPE_ID!"=="14" set "SCAFFOLD_FILES=gradle\defaults.gradle !SCAFFOLD_FILES!"
+for %%F in (!SCAFFOLD_FILES!) do (
 	if exist "%~1\%%F" (
 		set /a PASS+=1
 		echo   PASS: %~2 ^(%%F^)

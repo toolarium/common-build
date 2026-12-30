@@ -125,7 +125,7 @@
 Invokes <code>cb --new &lt;typeId&gt; &lt;name&gt; &lt;args&gt;</code> for each project type and verifies:</p>
 <ul>
 <li>Project directory was created</li>
-<li>At least one scaffold file is present (<code>build.gradle</code>, <code>settings.gradle</code>, <code>README.md</code>, or <code>package.json</code>)</li>
+<li>At least one scaffold file is present (<code>build.gradle</code>, <code>settings.gradle</code>, <code>README.md</code>, <code>package.json</code>, or <code>gradle/defaults.gradle</code> for <code>organization-config</code>, which has no build files and is therefore skipped in the build phase)</li>
 </ul>
 
 <p><strong>Phase 2 &mdash; Build</strong> (gated by <code>CB_PROJECT_TEST_BUILD=1</code>):<br>
@@ -156,7 +156,7 @@ test\bin\cb-project-test.bat
 <pre><code>CB_PROJECT_TEST_BUILD=1 bash test/bin/cb-project-test
 </code></pre>
 
-<p>This installs Java and Gradle into the sandbox and runs <code>cb</code> in each scaffolded project.</p>
+<p>This installs Java and Gradle into the sandbox and runs <code>cb</code> in each scaffolded project (except <code>organization-config</code>).</p>
 
 <h3>Including Node-based project types</h3>
 
@@ -205,7 +205,7 @@ set CB_INSTALL_TEST_E2E=1 &amp;&amp; test\bin\cb-install-e2e-test.bat
 
 <p>In addition to the above:</p>
 <ul>
-<li><code>cb-project-test</code> with <code>CB_PROJECT_TEST_BUILD=1</code> and <code>CB_PROJECT_TEST_NETWORK=1</code> &mdash; full build verification for all 13 project types including Node-based ones</li>
+<li><code>cb-project-test</code> with <code>CB_PROJECT_TEST_BUILD=1</code> and <code>CB_PROJECT_TEST_NETWORK=1</code> &mdash; full build verification for all project types including Node-based ones (except <code>organization-config</code>)</li>
 </ul>
 
 <p>To trigger manually, go to <strong>Actions &rarr; CB Test &rarr; Run workflow</strong> and check <strong>&ldquo;Run full project build tests&rdquo;</strong>.</p>

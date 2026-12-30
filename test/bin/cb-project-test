@@ -117,8 +117,12 @@ assertDirExists() {
 }
 
 assertScaffoldFile() {
-	local dir="$1" msg="$2"
-	for f in build.gradle settings.gradle README.md package.json; do
+	local dir="$1" msg="$2" typeId="$3"
+	local files="build.gradle settings.gradle README.md package.json"
+	# organization-config has no build files: common-gradle-build deletes them at the
+	# end of the scaffold, gradle/defaults.gradle is what remains.
+	[ "$typeId" = "14" ] && files="gradle/defaults.gradle $files"
+	for f in $files; do
 		if [ -f "$dir/$f" ]; then
 			PASS=$((PASS+1))
 			echo "  PASS: $msg ($f)"
@@ -175,11 +179,14 @@ runProjectType() {
 	( cd "$subDir" && runWithTimeout "$CB_PROJECT_SCAFFOLD_TIMEOUT" "$CB" --new "$typeId" "$projectName" "$@" >/dev/null 2>&1 )
 	local projectDir="$subDir/$projectName"
 	assertDirExists    "$projectDir" "scaffold: project directory created"
-	assertScaffoldFile "$projectDir" "scaffold: file present"
+	assertScaffoldFile "$projectDir" "scaffold: file present" "$typeId"
 
 	# Phase 2: build (optional)
 	if [ "$CB_PROJECT_TEST_BUILD" = "1" ] && [ -d "$projectDir" ]; then
-		if [ "$HAS_GRADLE" = "true" ] || [ "$HAS_NODE" = "true" ]; then
+		if [ "$typeId" = "14" ]; then
+			SKIP=$((SKIP+1))
+			echo "  SKIP: build phase (project type has no build file)"
+		elif [ "$HAS_GRADLE" = "true" ] || [ "$HAS_NODE" = "true" ]; then
 			local logFile="$LOGDIR/build-type${typeId}-${label}.log"
 			( cd "$projectDir" && "$CB" --silent >"$logFile" 2>&1 )
 			assertBuildSuccess "$?" "$logFile" "build: cb exit 0"

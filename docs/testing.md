@@ -66,7 +66,7 @@ When `cb --new` or `cb` (build) runs inside this sandbox, all downloads and tool
 **Phase 1 — Scaffold** (always runs):
 Invokes `cb --new <typeId> <name> <args>` for each project type and verifies:
 - Project directory was created
-- At least one scaffold file is present (`build.gradle`, `settings.gradle`, `README.md`, or `package.json`)
+- At least one scaffold file is present (`build.gradle`, `settings.gradle`, `README.md`, `package.json`, or `gradle/defaults.gradle` for `organization-config`, which has no build files and is therefore skipped in the build phase)
 
 **Phase 2 — Build** (gated by `CB_PROJECT_TEST_BUILD=1`):
 Invokes `cb` (no arguments) in the created project directory and verifies:
@@ -96,7 +96,7 @@ test\bin\cb-project-test.bat
 CB_PROJECT_TEST_BUILD=1 bash test/bin/cb-project-test
 ```
 
-This installs Java and Gradle into the sandbox and runs `cb` in each scaffolded project.
+This installs Java and Gradle into the sandbox and runs `cb` in each scaffolded project (except `organization-config`).
 
 ### Including Node-based project types
 
@@ -145,7 +145,7 @@ Fast tests only:
 ### Nightly / manual dispatch
 
 In addition to the above:
-- `cb-project-test` with `CB_PROJECT_TEST_BUILD=1` and `CB_PROJECT_TEST_NETWORK=1` — full build verification for all 13 project types including Node-based ones
+- `cb-project-test` with `CB_PROJECT_TEST_BUILD=1` and `CB_PROJECT_TEST_NETWORK=1` — full build verification for all project types including Node-based ones (except `organization-config`)
 
 To trigger manually, go to **Actions → CB Test → Run workflow** and check **"Run full project build tests"**.
 
